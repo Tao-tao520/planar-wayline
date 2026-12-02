@@ -23,12 +23,17 @@
 				</el-upload>
 			</div>
 			<div class="wayline-edit-header-center" @click="openAircraftSelect">
-				<span>{{ aircraftLabel }}</span>
+				<template v-if="isSlopeWayline">
+					<span>新建斜面航线</span>
+					<span class="slope-model">{{ slopeAircraftName }}</span>
+				</template>
+				<span v-else>{{ aircraftLabel }}</span>
 			</div>
 		</div>
 
 		<div class="planar-content">
-	<PlanarRouteConfigPanel
+		<PlanarRouteConfigPanel
+		v-if="!isSolidWayline && !isSlopeWayline"
 		:fly-point-status="flyPointStatus"
 		:is-oblique-mode="isObliqueMode"
 		:photo-trigger-options="photoTriggerOptions"
@@ -40,6 +45,8 @@
 		@line-angle-slider-input="handleLineAngleSliderInput"
 		@line-angle-slider-change="handleLineAngleSliderChange"
 	/>
+	<SlopeRouteConfigPanel v-else-if="isSlopeWayline" :fly-point-status="flyPointStatus" @update-fly-point="updateFlyPoint" />
+	<SolidRouteConfigPanel v-else :fly-point-status="flyPointStatus" @update-fly-point="updateFlyPoint" />
 			<div class="wayMap planar-map" v-loading="isCalculating || isImporting" :element-loading-text="mapLoadingText">
 				<CesiumMap @loadMap="loadMainMap"></CesiumMap>
 				<div v-if="isObliqueMode && !isSmartOblique && activeRouteSummary" class="route-switcher">
@@ -71,6 +78,15 @@
 						</div>
 					</div>
 				</div>
+				<div v-if="isSlopeWayline && slopeTip" class="slope-tip">
+					<div>{{ slopeTip }}</div>
+					<div v-if="slopeShiftTip" class="slope-tip__key"><span>Shift</span>{{ slopeShiftTip }}</div>
+				</div>
+				<div v-if="isSolidWayline" class="solid-tools">
+					<button type="button" class="solid-tool" @click="activateSolidMode('prism')">多边形棱柱</button>
+					<button type="button" class="solid-tool" @click="activateSolidMode('cylinder')">圆柱</button>
+				</div>
+				<div v-if="solidTip" class="solid-tip">{{ solidTip }}</div>
 				<div class="delBtn" ref="delBtnRef" @click="delPoy">删除测区</div>
 				<div id="map-error-tip">
 					<el-icon style="transform: translateY(3px)"><InfoFilled /></el-icon>
@@ -90,6 +106,31 @@
 <script lang="ts" src="./PlanarRoute.ts"></script>
 
 <style scoped lang="scss">
+.slope-model {
+	margin-left: 12px;
+	color: rgba(255, 255, 255, 0.7);
+}
+.slope-tip {
+	position: absolute;
+	top: 72px;
+	left: 50%;
+	transform: translateX(-50%);
+	z-index: 2;
+	color: #fff;
+	text-align: center;
+	text-shadow: 0 1px 2px #000;
+	pointer-events: none;
+}
+.slope-tip__key {
+	margin-top: 8px;
+}
+.slope-tip__key span {
+	display: inline-block;
+	margin-right: 8px;
+	padding: 0 6px;
+	border: 1px solid rgba(255, 255, 255, 0.8);
+	border-radius: 2px;
+}
 .delBtn {
 	display: none;
 	position: absolute;
@@ -225,6 +266,39 @@
 		flex: 1;
 		position: relative;
 	}
+}
+.solid-tools {
+	position: absolute;
+	top: 16px;
+	right: 16px;
+	z-index: 3;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.solid-tool {
+	min-width: 96px;
+	color: #fff;
+	background: #232323;
+	border: 1px solid #3c3c3c;
+	border-radius: 4px;
+	padding: 8px 12px;
+	cursor: pointer;
+}
+.solid-tool:hover {
+	border-color: #2d8cf0;
+}
+.solid-tip {
+	position: absolute;
+	top: 16px;
+	left: 50%;
+	transform: translateX(-50%);
+	z-index: 3;
+	color: #fff;
+	background: rgba(0, 0, 0, 0.65);
+	border-radius: 4px;
+	padding: 8px 12px;
+	pointer-events: none;
 }
 
 .wayline-edit-header {

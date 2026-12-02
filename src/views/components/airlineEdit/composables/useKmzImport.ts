@@ -46,6 +46,18 @@ export interface PreparedImportedRoute {
 	exportSegments: CartesianRouteSegment[];
 }
 
+export interface ImportedSlopeSurvey {
+	vertices: { lng: number; lat: number; altitude: number }[];
+	takeoff?: { lng: number; lat: number; altitude: number };
+	distance?: number;
+	direction?: number;
+	speed?: number;
+	transitSpeed?: number;
+	sideOverlap?: number;
+	forwardOverlap?: number;
+	shooting?: 'time' | 'distance';
+}
+
 export interface PlannedRouteData {
 	id: number;
 	key: FiveDirectionRouteKey;
@@ -81,6 +93,8 @@ export interface KmzImportContext {
 	enablePolygonRightClick: () => void;
 	/** 应用规划航线 */
 	applyPlannedRoutes: (routes: PlannedRouteData[], photoDistance: number) => void;
+	/** 把导入的斜面测区放进斜面编辑器，保持文件里的椭球高。 */
+	loadImportedSlope: (survey: ImportedSlopeSurvey) => void;
 	/** 等待预览就绪 */
 	waitForRoutePreviewReady: (version: number) => Promise<void>;
 	/** 连接起飞点到首航点 */
@@ -147,6 +161,14 @@ export class KmzImportHandler {
 			const config = this.normalizeImportedConfig(imported, warnings);
 			const shouldReplace = await this.confirmImportedRouteReplacement();
 			if (!shouldReplace) {
+				return;
+			}
+			if (imported.facade) {
+				this.applyImportedSlope(imported, config);
+				ElMessage.success('航线导入成功');
+				if (warnings.length > 0) {
+					ElMessage.warning({ message: Array.from(new Set(warnings)).join('；'), duration: 8000 });
+				}
 				return;
 			}
 			const preparedRoutes = await this.prepareImportedRoutes(imported, warnings);
@@ -344,6 +366,28 @@ export class KmzImportHandler {
 			segments.push({ type: 'transit', positions: positions.slice(currentIndex) });
 		}
 		return scanSegmentCount > 0 ? segments : [{ type: 'scan', positions, captureGroupId: 1 }];
+	}
+
+	/**
+	 * 斜面 KMZ 的四个顶点自带椭球高。不要压到地面，也不要回到点选绘制。
+	 */
+	private applyImportedSlope(imported: PlanarKmzImportResult, config: ImportedConfigValues): void {
+		if (imported.polygon.length !== 4) {
+			throw new Error('斜面航线测区需要四个顶点');
+		}
+		this.ctx.clearCurrentRouteState(false);
+		const takeoff = imported.takeoffPosition;
+		this.ctx.loadImportedSlope({
+			vertices: imported.polygon.map((point) => ({ lng: point.longitude, lat: point.latitude, altitude: point.height })),
+			takeoff: takeoff ? { lng: takeoff.longitude, lat: takeoff.latitude, altitude: takeoff.height } : undefined,
+			distance: config.lineHeight,
+			direction: imported.stripDirection,
+			speed: config.speed,
+			transitSpeed: config.takeoffSpeed,
+			sideOverlap: config.overlapW,
+			forwardOverlap: config.overlapH,
+			shooting: config.photoTriggerMode,
+		});
 	}
 
 	/**

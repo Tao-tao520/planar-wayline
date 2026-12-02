@@ -2,7 +2,7 @@
  * 功能名称：面状航线
  * 日    期：2025/06/23 14:58:19
  */
-import { computed, defineComponent, ExtractPropTypes, onUnmounted, ref, SetupContext } from 'vue';
+import { computed, defineComponent, ExtractPropTypes, onUnmounted, ref, SetupContext, watch } from 'vue';
 import * as Cesium from 'cesium';
 import { ElMessage, type UploadFile } from 'element-plus';
 import Subscriber from '@cesium-extends/subscriber';
@@ -11,13 +11,23 @@ import AircraftSelect from './components/AircraftSelect.vue';
 import CesiumMap from './components/CesiumMap.vue';
 import SaveAirlineDialog from './components/SaveAirlineDialog.vue';
 import PlanarRouteConfigPanel from './components/PlanarRouteConfigPanel.vue';
+import SlopeRouteConfigPanel from './components/SlopeRouteConfigPanel.vue';
+import SolidRouteConfigPanel from './components/SolidRouteConfigPanel.vue';
 import { fieldOfViewFromLens } from './config/cameraConfig';
 import { getSelectedAircraft, hasStoredAircraft } from './config/selectedAircraft';
+import { selectedWaylineKind, selectWaylineKind } from './config/selectedWaylineKind';
+import { WAYLINE_KINDS } from './config/devices';
+import { solidConfig, SolidMode } from './config/solidConfig';
+import { slopeConfig } from './config/slopeConfig';
+import { SolidMapController } from './utils/solidMap';
+import { SlopeMapController } from './utils/slopeMap';
+import { exportCurrentSlopeKmz, ensureSlopeDistance } from './utils/slopePlan';
+import { buildSolidRoute } from './utils/solidRoute';
 import globeConfig, { applyFlightSpeedLimit, PLANAR_EDIT_DEFAULTS } from './config/planarConfig';
 import { drawPolygon, movePolygon, PolygonDrawingResult } from './utils/drawPolygon';
 import { calculateFiveDirectionRoutes, FiveDirectionRouteKey, FiveDirectionRoutePlan } from './utils/obliqueRoute';
 import { buildPlanarKmz, PlanarKmzRoute } from './utils/planarKmzExport';
-import { addStartPoint, calculateArea, hideStartPointTip, setStartPointCursor } from './utils/planarLine';
+import { addStartPoint, calculateArea, drawFlyStartLine, hideStartPointTip, setStartPointCursor } from './utils/planarLine';
 import { roundPlanarRouteSegments } from './utils/planarRouteTurn';
 import { buildSmartObliqueRoute } from './utils/smartObliquePath';
 import { calculateMaximumLineSpacing, calculatePhotoDistance, calculatePlanarRoute, LocalPoint, PlanarRouteSegment } from './utils/wayLineCalc';
@@ -30,7 +40,7 @@ import {
 	sampleMaximumTerrainHeightAlongSegments,
 } from './utils/planarTerrain';
 import { LineAngleHandler } from './composables/useLineAngle';
-import { KmzImportHandler, PlannedRouteData as KmzPlannedRouteData } from './composables/useKmzImport';
+import { KmzImportHandler, ImportedSlopeSurvey, PlannedRouteData as KmzPlannedRouteData } from './composables/useKmzImport';
 import { RouteRenderer } from './composables/useCesiumRenderer';
 import {
 	calculateRouteDuration,
@@ -81,7 +91,7 @@ const propDefine = {
 // 三、组件信息定义
 export default defineComponent({
 	name: '',
-	components: { AircraftSelect, CesiumMap, SaveAirlineDialog, PlanarRouteConfigPanel },
+	components: { AircraftSelect, CesiumMap, SaveAirlineDialog, PlanarRouteConfigPanel, SlopeRouteConfigPanel, SolidRouteConfigPanel },
 	emits: [''],
 	props: propDefine,
 	setup(props, ctx) {
@@ -98,7 +108,23 @@ export class Instance extends BaseInstance {
 	globeConfig = globeConfig;
 	flyPointStatus = ref(false);
 	isAircraftSelectShow = ref(!hasStoredAircraft());
-	aircraftLabel = computed(() => `面状航线 · ${getSelectedAircraft().name}`);
+	aircraftLabel = computed(() => {
+		const kind = WAYLINE_KINDS.find((item) => item.id === selectedWaylineKind.value);
+		return `${kind?.name ?? '面状航线'} · ${getSelectedAircraft().name}`;
+	});
+	isSolidWayline = computed(() => selectedWaylineKind.value === 'solid');
+	isSlopeWayline = computed(() => selectedWaylineKind.value === 'facade');
+	slopeAircraftName = computed(() => getSelectedAircraft().name);
+	slopeTip = computed(() => slopeConfig.tip);
+	slopeShiftTip = computed(() => slopeConfig.shiftTip);
+	private slopeMap: SlopeMapController | null = null;
+	solidTip = computed(() => {
+		if (!this.isSolidWayline.value || solidConfig.stage !== 'height') {
+			return '';
+		}
+		return '切至3D环境，移动鼠标设置被测几何体高度';
+	});
+	private solidMap: SolidMapController | null = null;
 	isCalculating = ref(false);
 	hasRoute = ref(false);
 	activeRouteIndex = ref(0);
@@ -161,6 +187,7 @@ export class Instance extends BaseInstance {
 			setIsLineAngleManual: (v) => { this.lineAngleHandler.isLineAngleManual = v; },
 			bumpVersion: () => ++this.routeCalculationVersion,
 			clearCurrentRouteState: (p) => this.clearCurrentRouteState(p),
+			loadImportedSlope: (survey) => this.loadImportedSlope(survey),
 			setupPolygonSubscriber: () => this.setupPolygonSubscriber(),
 			enablePolygonRightClick: () => { this.isPolygonRightClickEnabled = true; },
 			applyPlannedRoutes: (r, p) => this.applyPlannedRoutes(r, p),
@@ -188,12 +215,70 @@ export class Instance extends BaseInstance {
 	 * 初始化组件生命周期。
 	 */
 	private init() {
+		watch(
+			() => [
+				selectedWaylineKind.value,
+				solidConfig.stage,
+				solidConfig.mode,
+				solidConfig.topAsl,
+				solidConfig.bottomAsl,
+				solidConfig.radius,
+				solidConfig.coordinates.map((point) => `${point.longitude.toFixed(7)},${point.latitude.toFixed(7)}`).join('|'),
+				solidConfig.trajectoryType,
+				solidConfig.shootTopFace,
+				solidConfig.shootDistance,
+				solidConfig.sideSpeed,
+				solidConfig.sideOverlap,
+				solidConfig.headingOverlap,
+				solidConfig.scanExtent,
+				solidConfig.scanOffset,
+				solidConfig.startPosition,
+			],
+			() => {
+				if (selectedWaylineKind.value !== 'solid') {
+					return;
+				}
+				if (solidConfig.mode === 'cylinder' && (solidConfig.stage === 'height' || solidConfig.stage === 'done')) {
+					if (!subscriber) {
+						this.setupPolygonSubscriber();
+					}
+					this.isPolygonRightClickEnabled = true;
+				}
+				// 拉高度时只改几何体，单击确认后再算航线。
+				if (solidConfig.stage === 'height') {
+					if (this.routeRenderer.getRouteEntityIds().length > 0) {
+						this.routeRenderer.clearRoutePreview();
+						solidConfig.lineLength = 0;
+						solidConfig.photoCount = 0;
+						solidConfig.flyTime = '0';
+					}
+					return;
+				}
+				this.recalculateSolidRoute();
+			},
+		);
+		watch(selectedWaylineKind, (kind, previous) => {
+			if (!window.mainViewer) {
+				return;
+			}
+			if (kind === 'facade') {
+				this.enterSlopeMode();
+				return;
+			}
+			if (previous === 'facade') {
+				this.leaveSlopeMode(kind);
+			}
+		});
 		onUnmounted(() => {
 			this.routeCalculationVersion++;
 			this.routeRenderer.cancelRoutePreviewReadyWait();
 			this.kmzImporter.cancelImportedTerrainCorrection();
 			this.stopPolygonDrawing?.();
 			this.stopPolygonDrawing = null;
+			this.solidMap?.destroy();
+			this.solidMap = null;
+			this.slopeMap?.destroy();
+			this.slopeMap = null;
 			if (this.polygonRightClickEnableTimer) {
 				clearTimeout(this.polygonRightClickEnableTimer);
 				this.polygonRightClickEnableTimer = null;
@@ -218,8 +303,103 @@ export class Instance extends BaseInstance {
 		await viewer.dataSources.add(this.drawDataSource);
 		this.drawDataSource.show = true;
 
-		addStartPoint(viewer, this.drawWay);
+		if (selectedWaylineKind.value === 'facade') {
+			this.enterSlopeMode();
+		} else {
+			addStartPoint(viewer, this.drawWay);
+			if (selectedWaylineKind.value === 'solid') {
+				this.ensureSolidMap();
+			}
+		}
 		viewer.scene.requestRender();
+	};
+
+	activateSolidMode = (mode: SolidMode) => {
+		this.stopPolygonDrawing?.();
+		this.stopPolygonDrawing = null;
+		this.drawDataSource?.entities.removeAll();
+		this.entityObjPolygonObj = null;
+		this.routeRenderer.clearRoutePreview();
+		solidConfig.mode = mode;
+		solidConfig.stage = 'base';
+		solidConfig.coordinates = [];
+		solidConfig.radius = 0;
+		if (mode === 'cylinder') {
+			this.prepareCylinderDraw();
+			return;
+		}
+		this.solidMap?.suspend();
+		this.startPrismDraw();
+	};
+
+	/**
+	 * 棱柱底面复用面状测区绘制：左键加点，移动预览，右键结束，Esc 重画。
+	 */
+	private startPrismDraw(): void {
+		if (!window.mainViewer) {
+			return;
+		}
+		this.solidMap?.suspend();
+		solidConfig.stage = 'base';
+		this.isPolygonRightClickEnabled = false;
+		this.setupPolygonSubscriber();
+		this.stopPolygonDrawing = drawPolygon(
+			window.mainViewer,
+			(value) => {
+				this.stopPolygonDrawing = null;
+				this.entityObjPolygonObj = value as PolygonDrawingResult;
+				this.capturePrismBase(value.polygonPositions);
+				this.polygonRightClickEnableTimer = setTimeout(() => {
+					this.isPolygonRightClickEnabled = true;
+					this.polygonRightClickEnableTimer = null;
+				}, 0);
+			},
+			() => {
+				this.stopPolygonDrawing = null;
+				this.delPoy();
+			},
+		);
+	}
+
+	private capturePrismBase(positions: Cesium.Cartesian3[]): void {
+		const coordinates = positions.map((position) => {
+			const cartographic = Cesium.Cartographic.fromCartesian(position);
+			return {
+				longitude: Cesium.Math.toDegrees(cartographic.longitude),
+				latitude: Cesium.Math.toDegrees(cartographic.latitude),
+				height: cartographic.height,
+			};
+		});
+		const body = Math.max(0.5, solidConfig.topAsl - solidConfig.bottomAsl);
+		const loadedHeights = coordinates
+			.map((point) => window.mainViewer?.scene.globe.getHeight(Cesium.Cartographic.fromDegrees(point.longitude, point.latitude)))
+			.filter((height): height is number => height != null && Number.isFinite(height) && height > 1);
+		const pickedHeights = coordinates.map((point) => point.height).filter((height) => Number.isFinite(height) && height > 1);
+		const bottom = loadedHeights.length > 0 ? Math.max(...loadedHeights) : pickedHeights.length > 0 ? Math.max(...pickedHeights) : 0;
+		solidConfig.mode = 'prism';
+		solidConfig.coordinates = coordinates.map((point) => ({ ...point, height: bottom }));
+		solidConfig.bottomAsl = bottom;
+		solidConfig.topAsl = bottom + body;
+		solidConfig.stage = 'height';
+		const map = this.ensureSolidMap();
+		map?.beginHeight();
+		map?.rememberGround(coordinates);
+	}
+
+	private prepareCylinderDraw(): void {
+		this.isPolygonRightClickEnabled = false;
+		this.setupPolygonSubscriber();
+		this.ensureSolidMap()?.activate('cylinder');
+	}
+
+	private ensureSolidMap(): SolidMapController | null {
+		if (!window.mainViewer) {
+			return null;
+		}
+		if (!this.solidMap) {
+			this.solidMap = new SolidMapController(window.mainViewer);
+		}
+		return this.solidMap;
 	};
 
 	/**
@@ -240,8 +420,7 @@ export class Instance extends BaseInstance {
 				return;
 			}
 			const pick = movement.position;
-			const pickedObject = window.mainViewer.scene.pick(pick) as PickedEntityResult | undefined;
-			if (!pick || pickedObject?.id?.name !== 'polygon') {
+			if (!pick || !this.isSurveyPick(pick)) {
 				this.hideDeleteButton();
 				return;
 			}
@@ -273,6 +452,22 @@ export class Instance extends BaseInstance {
 	drawWay = (position?: Cesium.Cartesian3) => {
 		if (!position) {
 			ElMessage.error('未获取到参考起飞点');
+			return;
+		}
+		if (selectedWaylineKind.value === 'facade') {
+			this.flyPot = position;
+			this.ensureSlopeMap()?.beginBaseline();
+			return;
+		}
+		if (selectedWaylineKind.value === 'solid') {
+			this.flyPot = position;
+			this.stopPolygonDrawing?.();
+			this.stopPolygonDrawing = null;
+			if (solidConfig.mode === 'cylinder') {
+				this.prepareCylinderDraw();
+				return;
+			}
+			this.startPrismDraw();
 			return;
 		}
 
@@ -334,6 +529,12 @@ export class Instance extends BaseInstance {
 		this.lineAngleHandler.teardownSliderInteraction();
 		this.lineAngleHandler.hideIndicator();
 		this.drawDataSource?.entities.removeAll();
+		if (selectedWaylineKind.value === 'solid') {
+			this.resetSolidSurvey();
+		}
+		if (selectedWaylineKind.value === 'facade') {
+			this.slopeMap?.beginBaseline();
+		}
 		window.mainViewer?.entities.removeById('air_start_point');
 		this.hideDeleteButton();
 		subscriber?.destroy();
@@ -367,6 +568,10 @@ export class Instance extends BaseInstance {
 	 * 重设参考起飞点；进入拾取时暂停测区绘制，避免同一点击同时落起飞点与测区顶点。
 	 */
 	updateFlyPoint = () => {
+		if (selectedWaylineKind.value === 'facade') {
+			this.updateSlopeTakeoff();
+			return;
+		}
 		this.flyPointStatus.value = !this.flyPointStatus.value;
 		if (this.flyPointStatus.value) {
 			const wasDrawingPolygon = !!this.stopPolygonDrawing;
@@ -422,6 +627,138 @@ export class Instance extends BaseInstance {
 			hideStartPointTip();
 		}
 		window.mainViewer?.screenSpaceEventHandler.removeInputAction(Cesium.ScreenSpaceEventType.LEFT_CLICK);
+	}
+
+	/**
+	 * 导入斜面航线：四个顶点保持文件里的椭球高，直接进入查看，不再接着点选测区。
+	 */
+	private loadImportedSlope(survey: ImportedSlopeSurvey): void {
+		if (selectedWaylineKind.value !== 'facade') {
+			selectWaylineKind('facade');
+		}
+		const map = this.ensureSlopeMap();
+		if (!map || !window.mainViewer) {
+			throw new Error('地图尚未加载完成');
+		}
+		if (survey.takeoff) {
+			const position = Cesium.Cartesian3.fromDegrees(survey.takeoff.lng, survey.takeoff.lat, survey.takeoff.altitude);
+			this.flyPot = position;
+			globeConfig.flyPosition = position;
+			globeConfig.isSetTakeoffPoint = true;
+			drawFlyStartLine(window.mainViewer, position);
+		}
+		if (survey.distance !== undefined && survey.distance >= 3) {
+			slopeConfig.distance = Math.min(100, survey.distance);
+		} else {
+			ensureSlopeDistance();
+		}
+		if (survey.direction === 0 || survey.direction === 90) {
+			slopeConfig.direction = survey.direction;
+		}
+		if (survey.speed !== undefined) {
+			slopeConfig.speed = survey.speed;
+		}
+		if (survey.transitSpeed !== undefined) {
+			slopeConfig.transitSpeed = Math.min(15, Math.max(1, survey.transitSpeed));
+		}
+		if (survey.sideOverlap !== undefined) {
+			slopeConfig.sideOverlap = Math.min(90, Math.max(10, Math.round(survey.sideOverlap)));
+		}
+		if (survey.forwardOverlap !== undefined) {
+			slopeConfig.forwardOverlap = Math.min(90, Math.max(10, Math.round(survey.forwardOverlap)));
+		}
+		if (survey.shooting) {
+			slopeConfig.shooting = survey.shooting;
+		}
+		slopeConfig.east = 0;
+		slopeConfig.north = 0;
+		slopeConfig.up = 0;
+		slopeConfig.x = 0;
+		slopeConfig.y = 0;
+		slopeConfig.z = 0;
+		slopeConfig.routeSign = null;
+		slopeConfig.flip = true;
+		slopeConfig.vertices = survey.vertices;
+		map.viewFinished();
+		const positions = survey.vertices.map((point) => Cesium.Cartesian3.fromDegrees(point.lng, point.lat, point.altitude));
+		const sphere = Cesium.BoundingSphere.fromPoints(positions);
+		window.mainViewer.camera.viewBoundingSphere(sphere, new Cesium.HeadingPitchRange(0, Cesium.Math.toRadians(-40), Math.max(200, sphere.radius * 6)));
+		window.mainViewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+	}
+
+	private ensureSlopeMap(): SlopeMapController | null {
+		if (!window.mainViewer) {
+			return null;
+		}
+		if (!this.slopeMap) {
+			this.slopeMap = new SlopeMapController(
+				window.mainViewer,
+				(position) => this.showDeleteButtonAtCanvasPosition(position),
+				(ready) => {
+					this.hasRoute.value = ready;
+				},
+				(position) => {
+					this.flyPot = position;
+				},
+			);
+		}
+		return this.slopeMap;
+	}
+
+	/** 离开面状绘制，进入斜面基准线点选。已在斜面中时不重开测区。 */
+	private enterSlopeMode(): void {
+		if (this.slopeMap || !window.mainViewer) {
+			this.ensureSlopeMap();
+			return;
+		}
+		this.stopPolygonDrawing?.();
+		this.stopPolygonDrawing = null;
+		this.routeRenderer.clearRoutePreview();
+		this.drawDataSource?.entities.removeAll();
+		this.entityObjPolygonObj = null;
+		subscriber?.destroy();
+		subscriber = null;
+		this.cancelTakeoffPointSelection();
+		this.ensureSlopeMap();
+	}
+
+	private leaveSlopeMode(nextKind: string): void {
+		this.slopeMap?.destroy();
+		this.slopeMap = null;
+		slopeConfig.tip = '';
+		slopeConfig.shiftTip = '';
+		slopeConfig.stage = 'baseline';
+		slopeConfig.vertices = [];
+		slopeConfig.planError = '';
+		this.hasRoute.value = false;
+		if (nextKind === 'solid' || !window.mainViewer) {
+			return;
+		}
+		if (this.flyPot) {
+			this.drawWay(this.flyPot);
+			return;
+		}
+		addStartPoint(window.mainViewer, this.drawWay);
+	}
+
+	private updateSlopeTakeoff(): void {
+		this.flyPointStatus.value = !this.flyPointStatus.value;
+		if (!window.mainViewer) {
+			return;
+		}
+		if (this.flyPointStatus.value) {
+			this.slopeMap?.suspend();
+			addStartPoint(window.mainViewer, (position?: Cesium.Cartesian3) => {
+				this.flyPointStatus.value = false;
+				if (position) {
+					this.flyPot = position;
+				}
+				this.slopeMap?.resume();
+			});
+			return;
+		}
+		this.cancelTakeoffPointSelection();
+		this.slopeMap?.resume();
 	}
 
 	/**
@@ -526,6 +863,9 @@ export class Instance extends BaseInstance {
 
 	/** 由当前地图航线生成 KMZ Blob。 */
 	private buildCurrentWaylineKmz = async (): Promise<Blob> => {
+		if (selectedWaylineKind.value === 'facade') {
+			return exportCurrentSlopeKmz();
+		}
 		const polygonPositions = this.entityObjPolygonObj?.polygonPositions;
 		if (!polygonPositions || polygonPositions.length < 3 || this.plannedRoutes.length === 0 || !this.hasRoute.value) {
 			throw new Error('请先完成测区和航线规划');
@@ -569,9 +909,112 @@ export class Instance extends BaseInstance {
 	};
 
 	/**
+	 * 按已登录司空生成的几何体航线重画。
+	 */
+	recalculateSolidRoute = (): void => {
+		this.syncPrismVertices();
+		this.routeRenderer.clearRoutePreview();
+		const prismReady = solidConfig.mode === 'prism' && solidConfig.coordinates.length >= 3;
+		const cylinderReady = solidConfig.mode === 'cylinder' && solidConfig.coordinates.length >= 1 && solidConfig.radius > 0;
+		const ready = solidConfig.stage === 'done' && (prismReady || cylinderReady);
+		let route = null;
+		if (ready) {
+			try {
+				route = buildSolidRoute({
+					mode: solidConfig.mode,
+					trajectoryType: solidConfig.trajectoryType,
+					coordinates: solidConfig.coordinates,
+					radius: solidConfig.radius,
+					scanOffset: solidConfig.scanOffset,
+					bottomAsl: solidConfig.bottomAsl,
+					topAsl: solidConfig.topAsl,
+					shootDistance: solidConfig.shootDistance,
+					sideOverlap: solidConfig.sideOverlap,
+					headingOverlap: solidConfig.headingOverlap,
+					sideSpeed: solidConfig.sideSpeed,
+					startPosition: solidConfig.startPosition,
+					shootTopFace: solidConfig.shootTopFace,
+					lens: getSelectedAircraft().wideCamera,
+				});
+			} catch {
+				route = null;
+			}
+		}
+		if (!route) {
+			solidConfig.lineLength = 0;
+			solidConfig.photoCount = 0;
+			solidConfig.flyTime = '0';
+			return;
+		}
+		this.routeRenderer.drawFlightPath(route.segments);
+		solidConfig.lineLength = Math.floor(route.length * 10) / 10;
+		solidConfig.photoCount = route.photoCount;
+		solidConfig.flyTime = formatSolidDuration(route.durationSeconds);
+	};
+
+	private syncPrismVertices(): void {
+		const drawing = this.entityObjPolygonObj;
+		const positions = drawing?.polygonPositions;
+		if (solidConfig.mode !== 'prism' || !positions || positions.length < 3) {
+			return;
+		}
+		if ((solidConfig.stage === 'height' || solidConfig.stage === 'done') && solidConfig.coordinates.length === positions.length) {
+			for (let index = 0; index < positions.length; index++) {
+				const point = solidConfig.coordinates[index];
+				positions[index] = Cesium.Cartesian3.fromDegrees(point.longitude, point.latitude, solidConfig.bottomAsl);
+				const vertex = drawing.pointEntityList[index];
+				if (vertex) {
+					vertex.position = new Cesium.ConstantPositionProperty(positions[index]);
+				}
+			}
+			for (let index = 0; index < positions.length; index++) {
+				const next = positions[(index + 1) % positions.length];
+				const label = drawing.entityLabelList[index];
+				if (!label?.label) {
+					continue;
+				}
+				const start = Cesium.Cartographic.fromCartesian(positions[index]);
+				const end = Cesium.Cartographic.fromCartesian(next);
+				const geodesic = new Cesium.EllipsoidGeodesic(start, end);
+				const middle = Cesium.Cartographic.toCartesian(geodesic.interpolateUsingFraction(0.5));
+				label.position = new Cesium.ConstantPositionProperty(middle);
+				label.label.text = new Cesium.ConstantProperty(`${geodesic.surfaceDistance.toFixed(2)}米`);
+			}
+			return;
+		}
+		const next = positions.map((position) => {
+			const cartographic = Cesium.Cartographic.fromCartesian(position);
+			return {
+				longitude: Cesium.Math.toDegrees(cartographic.longitude),
+				latitude: Cesium.Math.toDegrees(cartographic.latitude),
+				height: solidConfig.bottomAsl,
+			};
+		});
+		const unchanged =
+			next.length === solidConfig.coordinates.length &&
+			next.every((point, index) => {
+				const current = solidConfig.coordinates[index];
+				return current && Math.abs(current.longitude - point.longitude) < 1e-10 && Math.abs(current.latitude - point.latitude) < 1e-10;
+			});
+		if (!unchanged) {
+			solidConfig.coordinates = next;
+		}
+	}
+
+	/**
 	 * 根据当前测区、地形、相机和面板参数重新生成正射或五向倾斜航线。
 	 */
 	recalculateRoute = async (): Promise<void> => {
+		if (selectedWaylineKind.value === 'facade') {
+			this.enterSlopeMode();
+			return;
+		}
+		if (selectedWaylineKind.value === 'solid') {
+			this.ensureSolidMap();
+			this.recalculateSolidRoute();
+			return;
+		}
+		this.solidMap?.stop();
 		const polygonPositions = this.entityObjPolygonObj?.polygonPositions;
 		if (!polygonPositions || polygonPositions.length < 3 || !window.mainViewer) {
 			return;
@@ -823,6 +1266,29 @@ export class Instance extends BaseInstance {
 		globeConfig.area = Number(calculateArea(positions).toFixed(2));
 	}
 
+	private resetSolidSurvey(): void {
+		this.entityObjPolygonObj = null;
+		solidConfig.stage = 'idle';
+		solidConfig.coordinates = [];
+		solidConfig.radius = 0;
+		solidConfig.lineLength = 0;
+		solidConfig.photoCount = 0;
+		solidConfig.flyTime = '0';
+		this.solidMap?.clearSurvey();
+	}
+
+	/** 右键点中地面测区或拉起后的几何体，都弹出删除。 */
+	private isSurveyPick(position: Cesium.Cartesian2): boolean {
+		if (this.solidMap?.containsSurvey(position)) {
+			return true;
+		}
+		const hits = window.mainViewer.scene.drillPick(position);
+		return hits.some((hit) => {
+			const name = (hit as PickedEntityResult | undefined)?.id?.name;
+			return name === 'polygon' || name === 'solid-survey' || name === 'solid-ring-top' || name === 'solid-ring-bottom';
+		});
+	}
+
 	/**
 	 * 将 Cesium 画布坐标换算为删除按钮相对定位容器（.wayMap）本地坐标后显示。
 	 */
@@ -863,4 +1329,14 @@ export class Instance extends BaseInstance {
 	}
 
 	//#endregion 业务逻辑 - 面状航线 END
+}
+
+function formatSolidDuration(seconds: number): string {
+	const hours = Math.floor(seconds / 3600);
+	const minutes = Math.floor((seconds % 3600) / 60);
+	const secs = Math.round(seconds % 60);
+	if (hours > 0) {
+		return `${hours} h ${minutes} m ${secs} s`;
+	}
+	return `${minutes} m ${secs} s`;
 }

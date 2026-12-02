@@ -38,8 +38,8 @@ const WIDE_M5: MappingLens = { focalLengthMm: 8.67, sensorWidthMm: 13.1, sensorH
 export const WAYLINE_KINDS: WaylineKindOption[] = [
 	{ id: 'planar', name: '面状航线', editable: true },
 	{ id: 'strip', name: '带状航线', editable: false },
-	{ id: 'facade', name: '斜面航线', editable: false },
-	{ id: 'solid', name: '几何体航线', editable: false },
+	{ id: 'facade', name: '斜面航线', editable: true },
+	{ id: 'solid', name: '几何体航线', editable: true },
 	{ id: 'mappingObject', name: '贴近摄影', editable: false },
 ];
 

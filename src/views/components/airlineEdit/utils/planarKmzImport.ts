@@ -47,6 +47,9 @@ export interface PlanarKmzImportResult {
 	gimbalPitchDegrees?: number;
 	smartObliqueEnable?: boolean;
 	smartObliqueSwingAngle?: number;
+	/** mapping2d 且 facadeWaylineEnable=1，测区坐标自带椭球高。 */
+	facade: boolean;
+	stripDirection?: number;
 	routes: PlanarKmzImportedRoute[];
 	warnings: string[];
 }
@@ -100,6 +103,8 @@ export async function parsePlanarKmz(file: Blob): Promise<PlanarKmzImportResult>
 	const smartObliqueEnable = readText(findDirectChild(templatePlacemark, 'smartObliqueEnable')) === '1';
 	const smartObliquePitch = parseNumber(findDirectChild(templatePlacemark, 'smartObliqueGimbalPitch'));
 	const smartObliqueSwingAngle = smartObliquePitch === undefined ? undefined : Math.min(45, Math.max(10, Math.abs(smartObliquePitch)));
+	const facade = readText(findDirectChild(templatePlacemark, 'facadeWaylineEnable')) === '1';
+	const stripDirection = parseNumber(findDirectChild(templatePlacemark, 'direction'));
 
 	const folders = findDirectChildren(waylineDocument, 'Folder');
 	const routes: PlanarKmzImportedRoute[] = [];
@@ -159,6 +164,8 @@ export async function parsePlanarKmz(file: Blob): Promise<PlanarKmzImportResult>
 		gimbalPitchDegrees: gimbalPitch,
 		smartObliqueEnable,
 		smartObliqueSwingAngle,
+		facade,
+		stripDirection,
 		routes,
 		warnings,
 	};

@@ -9,6 +9,7 @@ import gsap from 'gsap';
 import { keyBindingSwitch } from '../utils/keyBinding';
 import { AIRCRAFT_SERIES, WAYLINE_KINDS, WaylineKindId, findSeries } from '../config/devices';
 import { getSelectedAircraft, selectAircraft } from '../config/selectedAircraft';
+import { selectedWaylineKind, selectWaylineKind } from '../config/selectedWaylineKind';
 // 一、Emits 类型定义
 type EmitsType = ('update:modelValue' | 'saved')[];
 
@@ -67,7 +68,7 @@ export class Instance extends BaseInstance {
 
 	waylineKinds = WAYLINE_KINDS;
 	aircraftList = AIRCRAFT_SERIES;
-	activeWaylineKind = ref<WaylineKindId>('planar');
+	activeWaylineKind = ref<WaylineKindId>(selectedWaylineKind.value);
 	activeSeriesId = ref(100);
 	activeModelId = ref('m4td');
 	modelList = computed(() => findSeries(this.activeSeriesId.value)?.models ?? []);
@@ -118,6 +119,7 @@ export class Instance extends BaseInstance {
 			return;
 		}
 		selectAircraft(this.activeModelId.value);
+		selectWaylineKind(this.activeWaylineKind.value);
 		sessionStorage.setItem('aircraftName', this.aircraftName.value);
 		this.ctx.emit('saved');
 		this.doClose();
