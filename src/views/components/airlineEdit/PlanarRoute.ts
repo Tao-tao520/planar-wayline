@@ -22,7 +22,7 @@ import { slopeConfig } from './config/slopeConfig';
 import { SolidMapController } from './utils/solidMap';
 import { SlopeMapController } from './utils/slopeMap';
 import { exportCurrentSlopeKmz, ensureSlopeDistance } from './utils/slopePlan';
-import { buildSolidRoute } from './utils/solidRoute';
+import { exportCurrentSolidKmz, planCurrentSolid } from './utils/solidPlan';
 import globeConfig, { applyFlightSpeedLimit, PLANAR_EDIT_DEFAULTS } from './config/planarConfig';
 import { drawPolygon, movePolygon, PolygonDrawingResult } from './utils/drawPolygon';
 import { calculateFiveDirectionRoutes, FiveDirectionRouteKey, FiveDirectionRoutePlan } from './utils/obliqueRoute';
@@ -40,7 +40,7 @@ import {
 	sampleMaximumTerrainHeightAlongSegments,
 } from './utils/planarTerrain';
 import { LineAngleHandler } from './composables/useLineAngle';
-import { KmzImportHandler, ImportedSlopeSurvey, PlannedRouteData as KmzPlannedRouteData } from './composables/useKmzImport';
+import { ImportedSlopeSurvey, ImportedSolidSurvey, KmzImportHandler, PlannedRouteData as KmzPlannedRouteData } from './composables/useKmzImport';
 import { RouteRenderer } from './composables/useCesiumRenderer';
 import {
 	calculateRouteDuration,
@@ -188,6 +188,7 @@ export class Instance extends BaseInstance {
 			bumpVersion: () => ++this.routeCalculationVersion,
 			clearCurrentRouteState: (p) => this.clearCurrentRouteState(p),
 			loadImportedSlope: (survey) => this.loadImportedSlope(survey),
+			loadImportedSolid: (survey) => this.loadImportedSolid(survey),
 			setupPolygonSubscriber: () => this.setupPolygonSubscriber(),
 			enablePolygonRightClick: () => { this.isPolygonRightClickEnabled = true; },
 			applyPlannedRoutes: (r, p) => this.applyPlannedRoutes(r, p),
@@ -315,6 +316,9 @@ export class Instance extends BaseInstance {
 	};
 
 	activateSolidMode = (mode: SolidMode) => {
+		if (!globeConfig.isSetTakeoffPoint) {
+			return;
+		}
 		this.stopPolygonDrawing?.();
 		this.stopPolygonDrawing = null;
 		this.drawDataSource?.entities.removeAll();
@@ -362,14 +366,14 @@ export class Instance extends BaseInstance {
 	}
 
 	private capturePrismBase(positions: Cesium.Cartesian3[]): void {
-		const coordinates = positions.map((position) => {
+		const coordinates = uniqueCoordinates(positions.map((position) => {
 			const cartographic = Cesium.Cartographic.fromCartesian(position);
 			return {
 				longitude: Cesium.Math.toDegrees(cartographic.longitude),
 				latitude: Cesium.Math.toDegrees(cartographic.latitude),
 				height: cartographic.height,
 			};
-		});
+		}));
 		const body = Math.max(0.5, solidConfig.topAsl - solidConfig.bottomAsl);
 		const loadedHeights = coordinates
 			.map((point) => window.mainViewer?.scene.globe.getHeight(Cesium.Cartographic.fromDegrees(point.longitude, point.latitude)))
@@ -381,6 +385,7 @@ export class Instance extends BaseInstance {
 		solidConfig.bottomAsl = bottom;
 		solidConfig.topAsl = bottom + body;
 		solidConfig.stage = 'height';
+		this.clearDrawnPolygon();
 		const map = this.ensureSolidMap();
 		map?.beginHeight();
 		map?.rememberGround(coordinates);
@@ -572,6 +577,10 @@ export class Instance extends BaseInstance {
 			this.updateSlopeTakeoff();
 			return;
 		}
+		if (selectedWaylineKind.value === 'solid') {
+			this.updateSolidTakeoff();
+			return;
+		}
 		this.flyPointStatus.value = !this.flyPointStatus.value;
 		if (this.flyPointStatus.value) {
 			const wasDrawingPolygon = !!this.stopPolygonDrawing;
@@ -686,6 +695,120 @@ export class Instance extends BaseInstance {
 		window.mainViewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
 	}
 
+	/**
+	 * 导入几何体：底面保持文件高度，直接查看，不再进入底面点选。
+	 */
+	private loadImportedSolid(survey: ImportedSolidSurvey): void {
+		if (selectedWaylineKind.value !== 'solid') {
+			selectWaylineKind('solid');
+		}
+		this.stopPolygonDrawing?.();
+		this.stopPolygonDrawing = null;
+		this.clearDrawnPolygon();
+		const map = this.ensureSolidMap();
+		if (!map || !window.mainViewer) {
+			throw new Error('地图尚未加载完成');
+		}
+		if (survey.takeoff) {
+			const position = Cesium.Cartesian3.fromDegrees(survey.takeoff.lng, survey.takeoff.lat, survey.takeoff.altitude);
+			this.flyPot = position;
+			globeConfig.flyPosition = position;
+			globeConfig.isSetTakeoffPoint = true;
+			drawFlyStartLine(window.mainViewer, position);
+		}
+		solidConfig.mode = 'prism';
+		solidConfig.radius = 0;
+		solidConfig.coordinates = survey.base.map((point) => ({ longitude: point.lng, latitude: point.lat, height: point.altitude }));
+		solidConfig.bottomAsl = survey.base[0].altitude;
+		solidConfig.topAsl = survey.base[0].altitude + Math.max(0.5, survey.height);
+		if (survey.distance !== undefined && survey.distance > 0) {
+			solidConfig.shootDistance = survey.distance;
+		}
+		solidConfig.trajectoryType = survey.direction === 'vertical' ? 1 : 0;
+		solidConfig.shootTopFace = survey.includeTop;
+		if (survey.speed !== undefined) {
+			solidConfig.sideSpeed = survey.speed;
+		}
+		solidConfig.startPosition = survey.startPosition === 'top' ? 1 : 0;
+		solidConfig.finishAction = survey.finish === 'noAction' ? 0 : survey.finish === 'autoLand' ? 2 : survey.finish === 'gotoFirstWaypoint' ? 3 : 1;
+		if (survey.transitSpeed !== undefined) {
+			solidConfig.takeoffSpeed = Math.min(15, Math.max(1, survey.transitSpeed));
+		}
+		if (survey.sideOverlap !== undefined) {
+			solidConfig.sideOverlap = Math.min(90, Math.max(10, Math.round(survey.sideOverlap)));
+		}
+		if (survey.forwardOverlap !== undefined) {
+			solidConfig.headingOverlap = Math.min(90, Math.max(10, Math.round(survey.forwardOverlap)));
+		}
+		if (survey.coverage !== undefined) {
+			solidConfig.scanExtent = Math.min(100, Math.max(10, Math.round(survey.coverage)));
+		}
+		if (survey.offset !== undefined) {
+			solidConfig.scanOffset = survey.offset;
+		}
+		solidConfig.shootType = survey.shooting === 'distance' ? 1 : 0;
+		solidConfig.stage = 'done';
+		map.viewFinished();
+		const positions = solidConfig.coordinates.map((point) => Cesium.Cartesian3.fromDegrees(point.longitude, point.latitude, (solidConfig.bottomAsl + solidConfig.topAsl) / 2));
+		const sphere = Cesium.BoundingSphere.fromPoints(positions);
+		window.mainViewer.camera.viewBoundingSphere(sphere, new Cesium.HeadingPitchRange(0, Cesium.Math.toRadians(-40), Math.max(200, sphere.radius * 6)));
+		window.mainViewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+		this.recalculateSolidRoute();
+	}
+
+	/** 重设起飞点时保留已经画好的几何体，不重新开始底面点选。 */
+	private updateSolidTakeoff(): void {
+		this.flyPointStatus.value = !this.flyPointStatus.value;
+		if (!window.mainViewer) {
+			return;
+		}
+		if (!this.flyPointStatus.value) {
+			this.cancelTakeoffPointSelection();
+			if (solidConfig.stage === 'done') {
+				this.ensureSolidMap()?.viewFinished();
+			}
+			return;
+		}
+		this.solidMap?.suspend();
+		this.stopPolygonDrawing?.();
+		this.stopPolygonDrawing = null;
+		addStartPoint(window.mainViewer, (position?: Cesium.Cartesian3) => {
+			this.flyPointStatus.value = false;
+			if (position) {
+				this.flyPot = position;
+			}
+			if (solidConfig.stage === 'done') {
+				this.ensureSolidMap()?.viewFinished();
+				this.recalculateSolidRoute();
+				return;
+			}
+			if (solidConfig.stage === 'height') {
+				this.ensureSolidMap()?.beginHeight();
+				return;
+			}
+			if (position) {
+				this.drawWay(position);
+			}
+		});
+	}
+
+	private clearDrawnPolygon(): void {
+		const drawing = this.entityObjPolygonObj;
+		this.entityObjPolygonObj = null;
+		if (!drawing) {
+			return;
+		}
+		const remove = (entity: Cesium.Entity | null | undefined) => {
+			entity?.entityCollection?.remove(entity);
+		};
+		remove(drawing.polygonEntity);
+		remove(drawing.lineEntity);
+		remove(drawing.pointLast);
+		remove(drawing.lineLast);
+		drawing.pointEntityList.forEach(remove);
+		drawing.entityLabelList.forEach(remove);
+	}
+
 	private ensureSlopeMap(): SlopeMapController | null {
 		if (!window.mainViewer) {
 			return null;
@@ -731,7 +854,17 @@ export class Instance extends BaseInstance {
 		slopeConfig.vertices = [];
 		slopeConfig.planError = '';
 		this.hasRoute.value = false;
-		if (nextKind === 'solid' || !window.mainViewer) {
+		if (nextKind === 'solid') {
+			if (!window.mainViewer) {
+				return;
+			}
+			if (!globeConfig.isSetTakeoffPoint) {
+				addStartPoint(window.mainViewer, this.drawWay);
+				return;
+			}
+			if (this.flyPot) {
+				this.drawWay(this.flyPot);
+			}
 			return;
 		}
 		if (this.flyPot) {
@@ -866,6 +999,9 @@ export class Instance extends BaseInstance {
 		if (selectedWaylineKind.value === 'facade') {
 			return exportCurrentSlopeKmz();
 		}
+		if (selectedWaylineKind.value === 'solid') {
+			return exportCurrentSolidKmz();
+		}
 		const polygonPositions = this.entityObjPolygonObj?.polygonPositions;
 		if (!polygonPositions || polygonPositions.length < 3 || this.plannedRoutes.length === 0 || !this.hasRoute.value) {
 			throw new Error('请先完成测区和航线规划');
@@ -909,7 +1045,7 @@ export class Instance extends BaseInstance {
 	};
 
 	/**
-	 * 按已登录司空生成的几何体航线重画。
+	 * 用 wayline-sdk 生成几何体航线。拖动和拉高度期间不调用。
 	 */
 	recalculateSolidRoute = (): void => {
 		this.syncPrismVertices();
@@ -920,22 +1056,7 @@ export class Instance extends BaseInstance {
 		let route = null;
 		if (ready) {
 			try {
-				route = buildSolidRoute({
-					mode: solidConfig.mode,
-					trajectoryType: solidConfig.trajectoryType,
-					coordinates: solidConfig.coordinates,
-					radius: solidConfig.radius,
-					scanOffset: solidConfig.scanOffset,
-					bottomAsl: solidConfig.bottomAsl,
-					topAsl: solidConfig.topAsl,
-					shootDistance: solidConfig.shootDistance,
-					sideOverlap: solidConfig.sideOverlap,
-					headingOverlap: solidConfig.headingOverlap,
-					sideSpeed: solidConfig.sideSpeed,
-					startPosition: solidConfig.startPosition,
-					shootTopFace: solidConfig.shootTopFace,
-					lens: getSelectedAircraft().wideCamera,
-				});
+				route = planCurrentSolid();
 			} catch {
 				route = null;
 			}
@@ -1329,6 +1450,25 @@ export class Instance extends BaseInstance {
 	}
 
 	//#endregion 业务逻辑 - 面状航线 END
+}
+
+function uniqueCoordinates(points: Array<{ longitude: number; latitude: number; height: number }>): Array<{ longitude: number; latitude: number; height: number }> {
+	const result: Array<{ longitude: number; latitude: number; height: number }> = [];
+	for (const point of points) {
+		const previous = result[result.length - 1];
+		if (previous && Math.abs(previous.longitude - point.longitude) < 1e-7 && Math.abs(previous.latitude - point.latitude) < 1e-7) {
+			continue;
+		}
+		result.push(point);
+	}
+	if (result.length > 1) {
+		const first = result[0];
+		const last = result[result.length - 1];
+		if (Math.abs(first.longitude - last.longitude) < 1e-7 && Math.abs(first.latitude - last.latitude) < 1e-7) {
+			result.pop();
+		}
+	}
+	return result;
 }
 
 function formatSolidDuration(seconds: number): string {

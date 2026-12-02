@@ -13,6 +13,7 @@ const CAGE = Cesium.Color.fromCssColorString('#2d8cf0');
 const HEIGHT_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(
 	'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><path d="M14 2h4v12h12v4H18v12h-4V18H2v-4h12z" fill="#19be6b"/></svg>',
 )}") 16 16, crosshair`;
+const LIFT_COLOR = Cesium.Color.fromCssColorString('#e0232a');
 
 export class SolidMapController {
 	private viewer: Cesium.Viewer;
@@ -28,11 +29,24 @@ export class SolidMapController {
 	private heightPointer: Cesium.Cartesian2 | null = null;
 	private previewPosition: Cesium.Cartesian3 | null = null;
 	private volumeEntity: Cesium.Entity | null = null;
+	private groundFill: Cesium.Entity | null = null;
+	private groundOutline: Cesium.Entity | null = null;
 	private liveTop = 0;
 	private liveBottom = 0;
 	private heightFrame = 0;
 	private groundRequest = 0;
-	private edgeDrag: 'top' | 'bottom' | 'side' | null = null;
+	private edgeDrag: 'top' | 'bottom' | 'side' | 'lift' | null = null;
+	private liftBottom = 0;
+	private liftTop = 0;
+	private dragAnchor: Cesium.Cartesian2 | null = null;
+	private dragScreenUp = new Cesium.Cartesian2(0, -1);
+	private dragAxisScale = 1;
+	private dragPlaneTop = 0;
+	private dragPlaneBottom = 0;
+	private dragPlane: Cesium.Plane | null = null;
+	private dragPlanePoint: Cesium.Cartesian3 | null = null;
+	private dragOriginPoints: Array<{ longitude: number; latitude: number }> | null = null;
+	private dragRadius = 0;
 	private dragIndex = -1;
 	private editing = false;
 	private hoverEdge: { role: 'top' | 'bottom' | 'side'; index: number } | null = null;
@@ -155,6 +169,18 @@ export class SolidMapController {
 		this.redraw();
 	}
 
+	viewFinished(): void {
+		this.editing = false;
+		this.hoverEdge = null;
+		this.livePoints = null;
+		this.liveRadius = null;
+		this.edgeDrag = null;
+		this.previewPosition = null;
+		this.viewer.canvas.style.cursor = 'default';
+		this.bind();
+		this.redraw();
+	}
+
 	private bind(): void {
 		this.destroyHandler();
 		const handler = new Cesium.ScreenSpaceEventHandler(this.viewer.scene.canvas);
@@ -175,7 +201,8 @@ export class SolidMapController {
 			this.onMouseMove(movement.endPosition);
 		}, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
 		handler.setInputAction(() => {
-			if (solidConfig.mode === 'cylinder' && solidConfig.stage === 'base' && solidConfig.coordinates.length === 1 && solidConfig.radius > 0) {
+			if (solidConfig.mode === 'cylinder' && solidConfig.stage === 'base' && solidConfig.coordinates.length === 1 && this.currentRadius() > 0) {
+				solidConfig.radius = this.currentRadius();
 				this.beginHeight();
 			}
 		}, Cesium.ScreenSpaceEventType.RIGHT_CLICK);
@@ -269,6 +296,18 @@ export class SolidMapController {
 		if (solidConfig.stage !== 'done' || !this.editing) {
 			return;
 		}
+		if (this.pickLift(position)) {
+			this.edgeDrag = 'lift';
+			this.ringDragged = false;
+			this.heightAnchorSet = true;
+			this.heightAnchorY = position.y;
+			this.heightPointer = Cesium.Cartesian2.clone(position);
+			this.liftBottom = this.currentBottom();
+			this.liftTop = this.currentTop();
+			this.viewer.canvas.style.cursor = 'ns-resize';
+			this.setCameraEnabled(false);
+			return;
+		}
 		const edge = this.pickEdge(position);
 		if (!edge) {
 			return;
@@ -277,12 +316,23 @@ export class SolidMapController {
 		this.dragIndex = edge.index;
 		this.ringDragged = false;
 		this.heightAnchorSet = false;
+		this.dragPlaneTop = this.currentTop();
+		this.dragPlaneBottom = this.currentBottom();
+		this.dragAnchor = Cesium.Cartesian2.clone(position);
+		const movesFootprint = edge.role === 'side' || (edge.role === 'bottom' && solidConfig.mode === 'prism');
+		if (edge.role === 'top' || (edge.role === 'bottom' && solidConfig.mode === 'cylinder')) {
+			this.captureRingAxis({ role: edge.role, index: edge.index });
+		} else if (edge.role === 'side' && solidConfig.mode === 'cylinder') {
+			this.captureRadiusAxis(edge.index);
+		} else if (edge.role === 'side' || edge.role === 'bottom') {
+			this.captureFootprintDrag({ role: edge.role, index: edge.index });
+		}
 		this.heightPointer = Cesium.Cartesian2.clone(position);
-		if (edge.role === 'side') {
+		if (movesFootprint) {
 			this.livePoints = solidConfig.coordinates.map((point) => ({ longitude: point.longitude, latitude: point.latitude }));
 			this.liveRadius = solidConfig.radius;
 		}
-		this.viewer.canvas.style.cursor = edge.role === 'side' ? 'move' : 'ns-resize';
+		this.viewer.canvas.style.cursor = movesFootprint ? 'move' : 'ns-resize';
 		this.setCameraEnabled(false);
 	}
 
@@ -298,6 +348,10 @@ export class SolidMapController {
 		this.dragIndex = -1;
 		this.ringDragged = false;
 		this.heightAnchorSet = false;
+		this.dragAnchor = null;
+		this.dragPlane = null;
+		this.dragPlanePoint = null;
+		this.dragOriginPoints = null;
 		this.livePoints = null;
 		this.liveRadius = null;
 		this.setCameraEnabled(true);
@@ -306,7 +360,7 @@ export class SolidMapController {
 			return;
 		}
 		this.suppressClick = true;
-		if (role === 'side') {
+		if (role === 'side' || (role === 'bottom' && solidConfig.mode === 'prism')) {
 			if (solidConfig.mode === 'cylinder' && radius != null) {
 				solidConfig.radius = Math.max(1, radius);
 			}
@@ -324,9 +378,14 @@ export class SolidMapController {
 		solidConfig.topAsl = top;
 	}
 
+	/** 拉高度时只改几何体，单击确认后再写高度并生成航线。 */
 	private onMouseMove(position: Cesium.Cartesian2): void {
-		if (this.edgeDrag === 'side') {
+		if (this.edgeDrag === 'side' || (this.edgeDrag === 'bottom' && solidConfig.mode === 'prism')) {
 			this.dragVertex(position);
+			return;
+		}
+		if (this.edgeDrag === 'lift') {
+			this.dragLift(position);
 			return;
 		}
 		if (this.edgeDrag) {
@@ -346,15 +405,6 @@ export class SolidMapController {
 			}
 			this.liveTop = Cesium.Math.clamp(nextTop, solidConfig.bottomAsl + 0.5, solidConfig.bottomAsl + 1500);
 			this.viewer.scene.requestRender();
-			if (this.heightFrame) {
-				return;
-			}
-			this.heightFrame = requestAnimationFrame(() => {
-				this.heightFrame = 0;
-				if (Math.abs(solidConfig.topAsl - this.liveTop) >= 0.05) {
-					solidConfig.topAsl = this.liveTop;
-				}
-			});
 			return;
 		}
 		if (solidConfig.stage !== 'base') {
@@ -366,7 +416,15 @@ export class SolidMapController {
 		this.previewPosition = this.pickGround(position);
 		if (solidConfig.mode === 'cylinder' && solidConfig.coordinates.length === 1 && this.previewPosition) {
 			const center = this.toGround(solidConfig.coordinates[0]);
-			solidConfig.radius = Math.max(1, Cesium.Cartesian3.distance(center, this.previewPosition));
+			const nextRadius = Math.max(1, Cesium.Cartesian3.distance(center, this.previewPosition));
+			const firstRadius = this.currentRadius() <= 0;
+			this.liveRadius = nextRadius;
+			if (firstRadius) {
+				this.redraw();
+				return;
+			}
+			this.viewer.scene.requestRender();
+			return;
 		}
 		this.redraw();
 	}
@@ -528,6 +586,8 @@ export class SolidMapController {
 			this.liveBottom = solidConfig.bottomAsl;
 		}
 		this.volumeEntity = null;
+		this.groundFill = null;
+		this.groundOutline = null;
 		this.dataSource.entities.removeAll();
 		if (solidConfig.mode === 'cylinder') {
 			this.drawCylinder();
@@ -573,7 +633,102 @@ export class SolidMapController {
 			const point = this.footprint()[0];
 			return point ? this.edgeMidpoint(point) : Cesium.Cartesian3.ZERO;
 		});
+		this.addLiftHandle();
 		this.addHoverEdge();
+		this.addGroundFootprint();
+	}
+
+	/** 贴地测区跟着底面坐标走。拖边时读 footprint()，所以地面多边形和边长一起变。 */
+	private addGroundFootprint(): void {
+		this.releasePlanarFootprint();
+		const ring = () => {
+			const positions = this.footprint().map((point) => Cesium.Cartesian3.fromDegrees(point.longitude, point.latitude));
+			return positions.length > 2 ? [...positions, positions[0]] : positions;
+		};
+		const positions = ring();
+		this.groundFill = this.dataSource.entities.add({
+			name: 'solid-survey',
+			polygon: {
+				hierarchy: new Cesium.ConstantProperty(new Cesium.PolygonHierarchy(positions.slice(0, -1))),
+				material: FILL,
+				heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+			},
+		});
+		this.groundOutline = this.dataSource.entities.add({
+			name: 'solid-survey',
+			polyline: {
+				positions: new Cesium.ConstantProperty(positions),
+				width: 5,
+				material: EDGE,
+				clampToGround: true,
+			},
+		});
+		const count = this.footprint().length;
+		for (let index = 0; index < count; index++) {
+			const edgeIndex = index;
+			this.dataSource.entities.add({
+				position: new Cesium.CallbackPositionProperty(() => {
+					const point = this.footprint()[edgeIndex];
+					return point ? Cesium.Cartesian3.fromDegrees(point.longitude, point.latitude) : Cesium.Cartesian3.ZERO;
+				}, false),
+				point: {
+					pixelSize: 8,
+					color: Cesium.Color.WHITE,
+					outlineWidth: 1,
+					outlineColor: Cesium.Color.WHITE,
+					heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+					disableDepthTestDistance: Number.POSITIVE_INFINITY,
+				},
+			});
+			this.dataSource.entities.add({
+				position: new Cesium.CallbackPositionProperty(() => this.groundEdgeMiddle(edgeIndex), false),
+				label: {
+					text: new Cesium.CallbackProperty(() => this.groundEdgeText(edgeIndex), false),
+					font: '16px sans-serif',
+					fillColor: Cesium.Color.WHITE,
+					outlineWidth: 2,
+					showBackground: true,
+					backgroundColor: Cesium.Color.BLACK.withAlpha(0.5),
+					heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+					disableDepthTestDistance: Number.POSITIVE_INFINITY,
+					horizontalOrigin: Cesium.HorizontalOrigin.CENTER,
+					verticalOrigin: Cesium.VerticalOrigin.CENTER,
+					pixelOffset: new Cesium.Cartesian2(0, -20),
+				},
+			});
+		}
+	}
+
+	private groundEdgeMiddle(index: number): Cesium.Cartesian3 {
+		const points = this.footprint();
+		const start = points[index];
+		const end = points[(index + 1) % points.length];
+		if (!start || !end) {
+			return Cesium.Cartesian3.ZERO;
+		}
+		return Cesium.Cartesian3.fromDegrees((start.longitude + end.longitude) / 2, (start.latitude + end.latitude) / 2);
+	}
+
+	private groundEdgeText(index: number): string {
+		const points = this.footprint();
+		const start = points[index];
+		const end = points[(index + 1) % points.length];
+		if (!start || !end) {
+			return '';
+		}
+		const geodesic = new Cesium.EllipsoidGeodesic(
+			Cesium.Cartographic.fromDegrees(start.longitude, start.latitude),
+			Cesium.Cartographic.fromDegrees(end.longitude, end.latitude),
+		);
+		return `${geodesic.surfaceDistance.toFixed(2)}米`;
+	}
+
+	/** 底面多边形画在 drawDataSource 里，之前从 viewer.entities 删，所以拖边后还留在原地。 */
+	private releasePlanarFootprint(): void {
+		this.viewer.dataSources.getByName('drawDataSource').forEach((source) => {
+			const stale = source.entities.values.filter((entity) => entity.polygon || entity.polyline || entity.point || entity.label);
+			stale.forEach((entity) => source.entities.remove(entity));
+		});
 	}
 
 	private drawCylinder(): void {
@@ -582,17 +737,28 @@ export class SolidMapController {
 			return;
 		}
 		const centerGround = this.toGround(center);
-		this.addVertices([centerGround], solidConfig.stage === 'base');
-		if (solidConfig.radius <= 0) {
+		if (solidConfig.stage === 'base' || this.editing) {
+			this.addVertices([centerGround], solidConfig.stage === 'base');
+		}
+		if (this.currentRadius() <= 0) {
 			return;
 		}
 		const ring = this.circlePositions(center, this.currentRadius(), this.currentBottom());
 		if (solidConfig.stage === 'base') {
-			this.addEdge([...ring, ring[0]], true);
-		}
-		if (solidConfig.stage === 'base' && this.previewPosition) {
-			this.addEdge([centerGround, this.previewPosition], true);
-			this.addDistances([centerGround, this.previewPosition]);
+			this.addLiveEdge(() => {
+				if (this.currentRadius() <= 0) {
+					return [];
+				}
+				const preview = this.circlePositions(center, this.currentRadius(), this.currentBottom());
+				return [...preview, preview[0]];
+			});
+			this.addLiveEdge(() => {
+				if (this.currentRadius() <= 0) {
+					return [];
+				}
+				const preview = this.circlePositions(center, this.currentRadius(), this.currentBottom());
+				return [this.toGround(center), preview[0]];
+			});
 		}
 		const extruded = solidConfig.stage !== 'base';
 		const ellipseEntity = this.dataSource.entities.add({
@@ -601,8 +767,8 @@ export class SolidMapController {
 				? new Cesium.CallbackPositionProperty(() => Cesium.Cartesian3.fromDegrees(center.longitude, center.latitude, this.currentBottom()), false)
 				: Cesium.Cartesian3.fromDegrees(center.longitude, center.latitude, solidConfig.bottomAsl),
 			ellipse: {
-				semiMajorAxis: extruded ? new Cesium.CallbackProperty(() => this.currentRadius(), false) : solidConfig.radius,
-				semiMinorAxis: extruded ? new Cesium.CallbackProperty(() => this.currentRadius(), false) : solidConfig.radius,
+				semiMajorAxis: new Cesium.CallbackProperty(() => Math.max(this.currentRadius(), 1), false),
+				semiMinorAxis: new Cesium.CallbackProperty(() => Math.max(this.currentRadius(), 1), false),
 				height: extruded ? new Cesium.CallbackProperty(() => this.currentBottom(), false) : undefined,
 				extrudedHeight: extruded ? new Cesium.CallbackProperty(() => this.currentTop(), false) : undefined,
 				material: FILL,
@@ -636,6 +802,7 @@ export class SolidMapController {
 			const bottom = this.circlePositions(center, this.currentRadius(), this.currentBottom())[0];
 			return Cesium.Cartesian3.midpoint(bottom, top, new Cesium.Cartesian3());
 		});
+		this.addLiftHandle();
 		this.addHoverEdge();
 	}
 
@@ -711,12 +878,108 @@ export class SolidMapController {
 		}
 	}
 
+	private addLiftHandle(): void {
+		if (solidConfig.stage !== 'done' || !this.editing) {
+			return;
+		}
+		const pose = () => this.arrowPose();
+		const orientation = new Cesium.CallbackProperty(() => pose()?.orientation ?? Cesium.Quaternion.IDENTITY, false);
+		const addPart = (getPosition: () => Cesium.Cartesian3, length: () => number, topRadius: () => number, bottomRadius: () => number) => {
+			this.dataSource.entities.add({
+				name: 'solid-lift',
+				position: new Cesium.CallbackPositionProperty(getPosition, false),
+				orientation,
+				cylinder: {
+					length: new Cesium.CallbackProperty(length, false),
+					topRadius: new Cesium.CallbackProperty(topRadius, false),
+					bottomRadius: new Cesium.CallbackProperty(bottomRadius, false),
+					material: LIFT_COLOR,
+				},
+			});
+		};
+		addPart(
+			() => pose()?.center ?? Cesium.Cartesian3.ZERO,
+			() => pose()?.shaft ?? 1,
+			() => pose()?.radius ?? 0.4,
+			() => pose()?.radius ?? 0.4,
+		);
+		addPart(
+			() => pose()?.top ?? Cesium.Cartesian3.ZERO,
+			() => pose()?.head ?? 1,
+			() => 0,
+			() => pose()?.headRadius ?? 1,
+		);
+		addPart(
+			() => pose()?.bottom ?? Cesium.Cartesian3.ZERO,
+			() => pose()?.head ?? 1,
+			() => pose()?.headRadius ?? 1,
+			() => 0,
+		);
+	}
+
+	/** 箭头沿当地垂直方向，长度按柱高取米，透视和绕飞会改变它在屏幕上的方向和大小。 */
+	private arrowPose(): {
+		center: Cesium.Cartesian3;
+		orientation: Cesium.Quaternion;
+		shaft: number;
+		head: number;
+		radius: number;
+		headRadius: number;
+		top: Cesium.Cartesian3;
+		bottom: Cesium.Cartesian3;
+	} | null {
+		const center = this.liftPosition();
+		if (Cesium.Cartesian3.equalsEpsilon(center, Cesium.Cartesian3.ZERO, Cesium.Math.EPSILON6)) {
+			return null;
+		}
+		const body = Math.max(this.currentTop() - this.currentBottom(), 1);
+		const head = body * 0.1;
+		const shaft = Math.max(body * 0.26, 0.5);
+		const headRadius = Math.max(body * 0.028, 0.8);
+		const radius = headRadius * 0.38;
+		const up = Cesium.Ellipsoid.WGS84.geodeticSurfaceNormal(center, new Cesium.Cartesian3());
+		const rotation = Cesium.Matrix4.getMatrix3(Cesium.Transforms.eastNorthUpToFixedFrame(center), new Cesium.Matrix3());
+		const orientation = Cesium.Quaternion.fromRotationMatrix(rotation);
+		const offset = (shaft + head) / 2;
+		return {
+			center,
+			orientation,
+			shaft,
+			head,
+			radius,
+			headRadius,
+			top: Cesium.Cartesian3.add(center, Cesium.Cartesian3.multiplyByScalar(up, offset, new Cesium.Cartesian3()), new Cesium.Cartesian3()),
+			bottom: Cesium.Cartesian3.add(center, Cesium.Cartesian3.multiplyByScalar(up, -offset, new Cesium.Cartesian3()), new Cesium.Cartesian3()),
+		};
+	}
+
+	private liftPosition(): Cesium.Cartesian3 {
+		const height = (this.currentBottom() + this.currentTop()) / 2;
+		if (solidConfig.mode === 'cylinder') {
+			const center = solidConfig.coordinates[0];
+			return center ? Cesium.Cartesian3.fromDegrees(center.longitude, center.latitude, height) : Cesium.Cartesian3.ZERO;
+		}
+		const points = this.footprint();
+		if (points.length === 0) {
+			return Cesium.Cartesian3.ZERO;
+		}
+		const longitude = points.reduce((sum, point) => sum + point.longitude, 0) / points.length;
+		const latitude = points.reduce((sum, point) => sum + point.latitude, 0) / points.length;
+		return Cesium.Cartesian3.fromDegrees(longitude, latitude, height);
+	}
+
+	private pickLift(position: Cesium.Cartesian2): boolean {
+		const hits = this.viewer.scene.drillPick(position);
+		return hits.some((hit) => (hit as { id?: Cesium.Entity }).id?.name === 'solid-lift');
+	}
+
 	private addLiveHeightLabel(getPosition: () => Cesium.Cartesian3): void {
 		this.dataSource.entities.add({
 			name: 'solid-survey',
 			position: new Cesium.CallbackPositionProperty(() => getPosition(), false),
 			label: {
 				text: new Cesium.CallbackProperty(() => `${(this.currentTop() - this.currentBottom()).toFixed(1)} m`, false),
+				show: new Cesium.CallbackProperty(() => solidConfig.stage === 'height' || this.editing, false),
 				font: '16px sans-serif',
 				fillColor: Cesium.Color.WHITE,
 				outlineColor: Cesium.Color.BLACK,
@@ -733,7 +996,7 @@ export class SolidMapController {
 		if (solidConfig.stage !== 'height' && solidConfig.stage !== 'done') {
 			return false;
 		}
-		if (this.pickEdge(position)) {
+		if (this.pickLift(position) || this.pickEdge(position)) {
 			return true;
 		}
 		const hits = this.viewer.scene.drillPick(position);
@@ -744,28 +1007,141 @@ export class SolidMapController {
 		if (this.heightPointer && Cesium.Cartesian2.distance(this.heightPointer, position) > 3) {
 			this.ringDragged = true;
 		}
-		const ground = this.pickGround(position);
-		if (!ground) {
-			return;
-		}
 		if (solidConfig.mode === 'cylinder') {
-			const center = solidConfig.coordinates[0];
-			if (!center) {
+			if (!this.dragAnchor) {
 				return;
 			}
-			const centerCartesian = Cesium.Cartesian3.fromDegrees(center.longitude, center.latitude, this.currentBottom());
-			this.liveRadius = Math.max(1, Cesium.Cartesian3.distance(centerCartesian, ground));
-		} else if (this.livePoints && this.dragIndex >= 0 && this.livePoints[this.dragIndex]) {
-			const cartographic = Cesium.Cartographic.fromCartesian(ground);
-			this.livePoints[this.dragIndex] = {
+			const travel = Cesium.Cartesian2.subtract(position, this.dragAnchor, new Cesium.Cartesian2());
+			this.liveRadius = Math.max(1, this.dragRadius + Cesium.Cartesian2.dot(travel, this.dragScreenUp) * this.dragAxisScale);
+			this.viewer.scene.requestRender();
+			return;
+		}
+		const offset = this.footprintOffset(position);
+		if (!offset || !this.dragOriginPoints || !this.livePoints) {
+			return;
+		}
+		const apply = (index: number) => {
+			const source = this.dragOriginPoints?.[index];
+			if (!source || !this.livePoints) {
+				return;
+			}
+			const start = Cesium.Cartesian3.fromDegrees(source.longitude, source.latitude, this.currentBottom());
+			const moved = Cesium.Cartesian3.add(start, offset, new Cesium.Cartesian3());
+			const cartographic = Cesium.Cartographic.fromCartesian(moved);
+			this.livePoints[index] = {
 				longitude: Cesium.Math.toDegrees(cartographic.longitude),
 				latitude: Cesium.Math.toDegrees(cartographic.latitude),
 			};
+		};
+		if (this.edgeDrag === 'bottom') {
+			const count = this.dragOriginPoints.length;
+			apply(this.dragIndex % count);
+			apply((this.dragIndex + 1) % count);
+		} else {
+			apply(this.dragIndex);
 		}
+		this.refreshGroundFootprint();
 		this.viewer.scene.requestRender();
 	}
 
+	/** 贴地多边形是 GroundPrimitive，只改坐标不会重画，拖边时直接换一份新的轮廓。 */
+	private refreshGroundFootprint(): void {
+		const positions = this.footprint().map((point) => Cesium.Cartesian3.fromDegrees(point.longitude, point.latitude));
+		if (positions.length < 3) {
+			return;
+		}
+		if (this.groundFill?.polygon) {
+			this.groundFill.polygon.hierarchy = new Cesium.ConstantProperty(new Cesium.PolygonHierarchy(positions));
+		}
+		if (this.groundOutline?.polyline) {
+			this.groundOutline.polyline.positions = new Cesium.ConstantProperty([...positions, positions[0]]);
+		}
+	}
+
+	/** 圆柱竖边按半径方向的屏幕位移改半径，按下时半径不变。 */
+	private captureRadiusAxis(index: number): void {
+		const centerPoint = solidConfig.coordinates[0];
+		if (!centerPoint) {
+			return;
+		}
+		const height = (this.currentBottom() + this.currentTop()) / 2;
+		const center = Cesium.Cartesian3.fromDegrees(centerPoint.longitude, centerPoint.latitude, height);
+		const ring = this.circlePositions(centerPoint, Math.max(this.currentRadius(), 1), height);
+		const point = ring[index % ring.length];
+		this.dragRadius = this.currentRadius();
+		const outward = Cesium.Cartesian3.subtract(point, center, new Cesium.Cartesian3());
+		const up = Cesium.Ellipsoid.WGS84.geodeticSurfaceNormal(point, new Cesium.Cartesian3());
+		const vertical = Cesium.Cartesian3.multiplyByScalar(up, Cesium.Cartesian3.dot(outward, up), new Cesium.Cartesian3());
+		Cesium.Cartesian3.subtract(outward, vertical, outward);
+		if (Cesium.Cartesian3.magnitude(outward) < 0.1) {
+			this.dragScreenUp = new Cesium.Cartesian2(1, 0);
+			this.dragAxisScale = this.metersPerPixel();
+			return;
+		}
+		Cesium.Cartesian3.normalize(outward, outward);
+		const beyond = Cesium.Cartesian3.add(point, Cesium.Cartesian3.multiplyByScalar(outward, 30, new Cesium.Cartesian3()), new Cesium.Cartesian3());
+		this.captureScreenAxis(point, beyond, 30);
+	}
+
+	/** 多边形的竖边移动对应顶点，底边平移两端点，顶面和地面测区用同一组坐标。 */
+	private captureFootprintDrag(edge: { role: 'bottom' | 'side'; index: number }): void {
+		const points = this.footprint();
+		const point = points[edge.index];
+		if (!point) {
+			return;
+		}
+		const anchor = edge.role === 'bottom' ? this.ringPoint({ role: 'bottom', index: edge.index }) : this.edgeMidpoint(point);
+		this.dragOriginPoints = points.map((item) => ({ longitude: item.longitude, latitude: item.latitude }));
+		const up = Cesium.Ellipsoid.WGS84.geodeticSurfaceNormal(anchor, new Cesium.Cartesian3());
+		this.dragPlane = Cesium.Plane.fromPointNormal(anchor, up);
+		const ray = this.dragAnchor ? this.viewer.camera.getPickRay(this.dragAnchor) : undefined;
+		const hit = ray && Cesium.IntersectionTests.rayPlane(ray, this.dragPlane);
+		this.dragPlanePoint = hit && ray && Cesium.Cartesian3.dot(Cesium.Cartesian3.subtract(hit, ray.origin, new Cesium.Cartesian3()), ray.direction) > 0 ? hit : Cesium.Cartesian3.clone(anchor);
+	}
+
+	private footprintOffset(position: Cesium.Cartesian2): Cesium.Cartesian3 | null {
+		if (!this.dragPlane || !this.dragPlanePoint) {
+			return null;
+		}
+		const ray = this.viewer.camera.getPickRay(position);
+		if (!ray) {
+			return null;
+		}
+		const hit = Cesium.IntersectionTests.rayPlane(ray, this.dragPlane);
+		if (!hit || Cesium.Cartesian3.dot(Cesium.Cartesian3.subtract(hit, ray.origin, new Cesium.Cartesian3()), ray.direction) <= 0) {
+			return null;
+		}
+		return Cesium.Cartesian3.subtract(hit, this.dragPlanePoint, new Cesium.Cartesian3());
+	}
+
+	private captureScreenAxis(origin: Cesium.Cartesian3, beyond: Cesium.Cartesian3, meters: number): void {
+		const start = this.viewer.scene.cartesianToCanvasCoordinates(origin);
+		const end = this.viewer.scene.cartesianToCanvasCoordinates(beyond);
+		if (!start || !end) {
+			this.dragScreenUp = new Cesium.Cartesian2(1, 0);
+			this.dragAxisScale = this.metersPerPixel();
+			return;
+		}
+		const screen = Cesium.Cartesian2.subtract(end, start, new Cesium.Cartesian2());
+		const pixels = Cesium.Cartesian2.magnitude(screen);
+		if (pixels < 4) {
+			this.dragScreenUp = new Cesium.Cartesian2(1, 0);
+			this.dragAxisScale = this.metersPerPixel();
+			return;
+		}
+		this.dragScreenUp = Cesium.Cartesian2.divideByScalar(screen, pixels, screen);
+		this.dragAxisScale = meters / pixels;
+	}
+
 	private updateHover(position: Cesium.Cartesian2): void {
+		if (this.pickLift(position)) {
+			if (this.hoverEdge) {
+				this.hoverEdge = null;
+				this.viewer.scene.requestRender();
+			}
+			this.viewer.canvas.style.cursor = 'ns-resize';
+			return;
+		}
 		const edge = this.pickEdge(position);
 		const changed = edge?.role !== this.hoverEdge?.role || edge?.index !== this.hoverEdge?.index;
 		this.hoverEdge = edge;
@@ -775,13 +1151,24 @@ export class SolidMapController {
 		}
 	}
 
+	/** 中心箭头拖动时顶底一起平移，柱高不变，松手后再重算航线。 */
+	private dragLift(position: Cesium.Cartesian2): void {
+		if (this.heightPointer && Cesium.Cartesian2.distance(this.heightPointer, position) > 3) {
+			this.ringDragged = true;
+		}
+		const height = Math.max(0.5, this.liftTop - this.liftBottom);
+		const bottom = Cesium.Math.clamp(this.liftBottom + (this.heightAnchorY - position.y) * this.metersPerPixel(), -500, 8000);
+		this.liveBottom = bottom;
+		this.liveTop = bottom + height;
+		this.viewer.scene.requestRender();
+	}
+
 	private dragRing(position: Cesium.Cartesian2): void {
 		if (this.heightPointer && Cesium.Cartesian2.distance(this.heightPointer, position) > 3) {
 			this.ringDragged = true;
 			this.heightMoved = true;
 		}
-		const cursorHeight = this.heightFromPointer(position);
-		const next = cursorHeight == null ? this.absoluteHeightFromScreen(position) : cursorHeight;
+		const next = this.draggedRingHeight(position);
 		if (next == null) {
 			return;
 		}
@@ -791,6 +1178,54 @@ export class SolidMapController {
 			this.liveBottom = Cesium.Math.clamp(next, this.liveTop - 1500, this.liveTop - 0.5);
 		}
 		this.viewer.scene.requestRender();
+	}
+
+	/** 以上下方向在屏幕上的投影计量，边跟着光标走，按下的那一帧不改高度。 */
+	private captureRingAxis(edge: { role: 'top' | 'bottom'; index: number }): void {
+		const point = this.ringPoint(edge);
+		const up = Cesium.Ellipsoid.WGS84.geodeticSurfaceNormal(point, new Cesium.Cartesian3());
+		const raised = Cesium.Cartesian3.add(point, Cesium.Cartesian3.multiplyByScalar(up, 30, new Cesium.Cartesian3()), new Cesium.Cartesian3());
+		const origin = this.viewer.scene.cartesianToCanvasCoordinates(point);
+		const above = this.viewer.scene.cartesianToCanvasCoordinates(raised);
+		if (!origin || !above) {
+			this.dragScreenUp = new Cesium.Cartesian2(0, -1);
+			this.dragAxisScale = this.metersPerPixel();
+			return;
+		}
+		const screenUp = Cesium.Cartesian2.subtract(above, origin, new Cesium.Cartesian2());
+		const pixels = Cesium.Cartesian2.magnitude(screenUp);
+		if (pixels < 4) {
+			this.dragScreenUp = new Cesium.Cartesian2(0, -1);
+			this.dragAxisScale = this.metersPerPixel();
+			return;
+		}
+		this.dragScreenUp = Cesium.Cartesian2.divideByScalar(screenUp, pixels, screenUp);
+		this.dragAxisScale = 30 / pixels;
+	}
+
+	private ringPoint(edge: { role: 'top' | 'bottom'; index: number }): Cesium.Cartesian3 {
+		const height = edge.role === 'bottom' ? this.currentBottom() : this.currentTop();
+		if (solidConfig.mode === 'cylinder') {
+			const center = solidConfig.coordinates[0];
+			const ring = this.circlePositions(center, this.currentRadius(), height);
+			const next = ring[(edge.index + 1) % ring.length];
+			return Cesium.Cartesian3.midpoint(ring[edge.index], next, new Cesium.Cartesian3());
+		}
+		const points = this.footprint();
+		const current = points[edge.index];
+		const next = points[(edge.index + 1) % points.length];
+		const start = Cesium.Cartesian3.fromDegrees(current.longitude, current.latitude, height);
+		const end = Cesium.Cartesian3.fromDegrees(next.longitude, next.latitude, height);
+		return Cesium.Cartesian3.midpoint(start, end, new Cesium.Cartesian3());
+	}
+
+	private draggedRingHeight(position: Cesium.Cartesian2): number | null {
+		if (!this.dragAnchor) {
+			return this.absoluteHeightFromScreen(position);
+		}
+		const travel = Cesium.Cartesian2.subtract(position, this.dragAnchor, new Cesium.Cartesian2());
+		const origin = this.edgeDrag === 'bottom' ? this.dragPlaneBottom : this.dragPlaneTop;
+		return origin + Cesium.Cartesian2.dot(travel, this.dragScreenUp) * this.dragAxisScale;
 	}
 
 	private absoluteHeightFromScreen(position: Cesium.Cartesian2): number | null {

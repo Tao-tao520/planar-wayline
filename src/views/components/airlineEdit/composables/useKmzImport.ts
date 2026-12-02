@@ -20,6 +20,8 @@ import {
 	sampleTerrainHeightsAtPositions,
 } from '../utils/planarTerrain';
 import { parsePlanarKmz, PlanarKmzCoordinate, PlanarKmzImportResult, PlanarKmzImportedRoute } from '../utils/planarKmzImport';
+import { parseGeometricKmz } from '@wayline/core/djiGeometricImport.js';
+import JSZip from 'jszip';
 import { LocalPoint, PlanarRouteSegment } from '../utils/wayLineCalc';
 import type { FiveDirectionRouteKey } from '../utils/obliqueRoute';
 
@@ -44,6 +46,24 @@ export interface ImportedConfigValues {
 export interface PreparedImportedRoute {
 	route: PlanarKmzImportedRoute;
 	exportSegments: CartesianRouteSegment[];
+}
+
+export interface ImportedSolidSurvey {
+	base: { lng: number; lat: number; altitude: number }[];
+	height: number;
+	takeoff?: { lng: number; lat: number; altitude: number };
+	distance?: number;
+	direction?: 'horizontal' | 'vertical';
+	includeTop: boolean;
+	speed?: number;
+	startPosition?: 'top' | 'bottom';
+	finish?: string;
+	transitSpeed?: number;
+	sideOverlap?: number;
+	forwardOverlap?: number;
+	coverage?: number;
+	offset?: number;
+	shooting?: 'time' | 'distance';
 }
 
 export interface ImportedSlopeSurvey {
@@ -93,6 +113,8 @@ export interface KmzImportContext {
 	enablePolygonRightClick: () => void;
 	/** 应用规划航线 */
 	applyPlannedRoutes: (routes: PlannedRouteData[], photoDistance: number) => void;
+	/** 把导入的几何体测区放进编辑器，保持文件里的椭球高。 */
+	loadImportedSolid: (survey: ImportedSolidSurvey) => void;
 	/** 把导入的斜面测区放进斜面编辑器，保持文件里的椭球高。 */
 	loadImportedSlope: (survey: ImportedSlopeSurvey) => void;
 	/** 等待预览就绪 */
@@ -156,6 +178,17 @@ export class KmzImportHandler {
 
 		this.ctx.isImporting.value = true;
 		try {
+			const geometric = await readGeometricKmz(file);
+			if (geometric) {
+				const shouldReplace = await this.confirmImportedRouteReplacement();
+				if (!shouldReplace) {
+					return;
+				}
+				this.ctx.clearCurrentRouteState(false);
+				this.ctx.loadImportedSolid(geometric);
+				ElMessage.success('航线导入成功');
+				return;
+			}
 			const imported = await parsePlanarKmz(file);
 			const warnings = [...imported.warnings];
 			const config = this.normalizeImportedConfig(imported, warnings);
@@ -675,4 +708,42 @@ export class KmzImportHandler {
 		}
 		return total;
 	}
+}
+
+async function readGeometricKmz(file: Blob): Promise<ImportedSolidSurvey | null> {
+	const zip = await JSZip.loadAsync(file);
+	const names = Object.keys(zip.files);
+	const templatePath = names.find((name) => name.toLowerCase().endsWith('template.kml') && !zip.files[name].dir);
+	const waylinePath = names.find((name) => name.toLowerCase().endsWith('waylines.wpml') && !zip.files[name].dir);
+	if (!templatePath || !waylinePath) {
+		return null;
+	}
+	const template = await zip.files[templatePath].async('string');
+	if (!template.includes('mappingPrism')) {
+		return null;
+	}
+	const waylines = await zip.files[waylinePath].async('string');
+	const parsed = parseGeometricKmz(template, waylines, file instanceof File ? file.name : 'wayline.kmz');
+	if (!parsed?.geometricImport || parsed.geometricImport.base.length < 3) {
+		throw new Error('几何体航线测区无效');
+	}
+	const survey = parsed.geometricImport;
+	const takeoff = parsed.takeoffPoint;
+	return {
+		base: survey.base.map((point) => ({ lng: point.lng, lat: point.lat, altitude: point.altitude })),
+		height: survey.height,
+		takeoff: takeoff ? { lng: takeoff.lng, lat: takeoff.lat, altitude: takeoff.altitude } : undefined,
+		distance: survey.surfaceDistance,
+		direction: survey.direction,
+		includeTop: survey.includeTop,
+		speed: survey.speed,
+		startPosition: survey.startPosition,
+		finish: survey.finish,
+		transitSpeed: survey.transitSpeed,
+		sideOverlap: survey.side,
+		forwardOverlap: survey.forward,
+		coverage: survey.coverage,
+		offset: survey.offset,
+		shooting: survey.shootType,
+	};
 }

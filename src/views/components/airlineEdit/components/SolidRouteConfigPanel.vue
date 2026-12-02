@@ -317,5 +317,13 @@ function clamp(value: number, min: number, max: number): number {
 		color: #fff;
 		padding: 0 12px 12px;
 	}
+	:deep(.el-select__wrapper) {
+		background: #101010;
+	}
+	:deep(.el-select__placeholder),
+	:deep(.el-select__selected-item),
+	:deep(.el-select__caret) {
+		color: #fff;
+	}
 }
 </style>

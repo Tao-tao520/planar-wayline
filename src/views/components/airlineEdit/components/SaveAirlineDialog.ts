@@ -191,6 +191,7 @@ export class Instance extends BaseInstance {
 			this.ctx.emit('success', { name });
 		} catch (e) {
 			console.error('[SaveAirlineDialog] confirmSave', e);
+			ElMessage.error(e instanceof Error ? e.message : '保存失败');
 		} finally {
 			this.isSaving.value = false;
 		}

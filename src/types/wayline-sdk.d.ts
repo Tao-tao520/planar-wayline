@@ -56,6 +56,38 @@ declare module '@wayline/aircraft.config.js' {
 	export function supportsSpatialSurvey(model: string): boolean;
 }
 
+declare module '@wayline/useGeometric.js' {
+	export function planGeometricRoute(box: unknown, params?: Record<string, unknown>): {
+		distanceM: number;
+		durationSec: number;
+		photos: number;
+		entry: Array<{ lng: number; lat: number; ellipsoidHeightM: number }>;
+		waypoints: Array<{ lng: number; lat: number; ellipsoidHeightM: number }>;
+	};
+}
+
+declare module '@wayline/core/djiGeometricImport.js' {
+	export function parseGeometricKmz(templateXml: string, executionXml: string, name?: string): {
+		geometricImport: {
+			base: Array<{ lng: number; lat: number; altitude: number }>;
+			height: number;
+			surfaceDistance: number;
+			direction: 'horizontal' | 'vertical';
+			includeTop: boolean;
+			speed: number;
+			startPosition: 'top' | 'bottom';
+			finish: string;
+			transitSpeed: number;
+			side?: number;
+			forward?: number;
+			coverage: number;
+			offset: number;
+			shootType: 'time' | 'distance';
+		};
+		takeoffPoint?: { lng: number; lat: number; altitude: number };
+	} | null;
+}
+
 declare module '@wayline/core/geometricRouteTube.js' {
 	export function addGeometricRouteTube(scene: unknown, path: unknown[], radius: number, opacity?: number): () => void;
 }
@@ -67,6 +99,15 @@ declare module '@wayline/core/inclinedAxes.js' {
 		setFrame(frame?: unknown): void;
 		destroy(): void;
 	};
+}
+
+declare module '@wayline/core/djiGeometricExport.js' {
+	export function exportGeometricKmz(route: {
+		waypointAircraftModel?: string;
+		waypointPayload?: string;
+		geometricImport?: unknown;
+		geometricMission?: unknown;
+	}): Promise<Blob>;
 }
 
 declare module '@wayline/core/djiSlopeExport.js' {
