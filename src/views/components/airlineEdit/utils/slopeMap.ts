@@ -1,11 +1,11 @@
 /**
  * 斜面测区：先点基准线两端，再移动鼠标调整角度和高度，单击确认。
- * 交互文案来自司空 draw_facade_tips1 / draw_facade_tips2。航线和坐标轴用 wayline-sdk。
+ * 交互文案来自司空 draw_facade_tips1 / draw_facade_tips2。
  */
 import * as Cesium from 'cesium';
 import { watch, WatchStopHandle } from 'vue';
-import { createInclinedAxes } from '@wayline/core/inclinedAxes.js';
-import { inclinedRectangle } from '@wayline/useSlope.js';
+import { createInclinedAxes } from '@/wayline/core/inclinedAxes.js';
+import { inclinedRectangle } from '@/wayline/useSlope.js';
 import globeConfig from '../config/planarConfig';
 import { slopeConfig, SlopeVertex } from '../config/slopeConfig';
 import { drawFlyStartLine, drawStartPoint, setStartPointCursor } from './planarLine';

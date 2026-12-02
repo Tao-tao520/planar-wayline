@@ -1,8 +1,8 @@
-declare module '@wayline/cesiumRuntime.js' {
+declare module '@/wayline/cesiumRuntime.js' {
 	export function configureCesium(namespace: unknown): void;
 }
 
-declare module '@wayline/useSlope.js' {
+declare module '@/wayline/useSlope.js' {
 	export const inclinedDefaults: {
 		distance: number;
 		side: number;
@@ -46,17 +46,13 @@ declare module '@wayline/useSlope.js' {
 	export function planSlopeRoute(route: unknown, vertices: unknown[], options?: Record<string, unknown>): { slopeMission: unknown };
 }
 
-declare module '@wayline/useRoute.js' {
-	export function createRoute(type: string, options: Record<string, unknown>): Record<string, unknown>;
-}
-
-declare module '@wayline/aircraft.config.js' {
+declare module '@/wayline/aircraft.config.js' {
 	export function slopeLenses(model: string, payload?: string): Array<{ id: string; minShootIntervalSec: number; sensorWidthMm: number; sensorHeightMm: number; imageWidthPx: number; imageHeightPx: number; focalLengthMm: number }>;
 	export function getDroneProfile(model: string): { maxSpeed: number } | undefined;
 	export function supportsSpatialSurvey(model: string): boolean;
 }
 
-declare module '@wayline/useGeometric.js' {
+declare module '@/wayline/useGeometric.js' {
 	export function planGeometricRoute(box: unknown, params?: Record<string, unknown>): {
 		distanceM: number;
 		durationSec: number;
@@ -66,7 +62,7 @@ declare module '@wayline/useGeometric.js' {
 	};
 }
 
-declare module '@wayline/core/djiGeometricImport.js' {
+declare module '@/wayline/core/djiGeometricImport.js' {
 	export function parseGeometricKmz(templateXml: string, executionXml: string, name?: string): {
 		geometricImport: {
 			base: Array<{ lng: number; lat: number; altitude: number }>;
@@ -88,11 +84,11 @@ declare module '@wayline/core/djiGeometricImport.js' {
 	} | null;
 }
 
-declare module '@wayline/core/geometricRouteTube.js' {
+declare module '@/wayline/core/geometricRouteTube.js' {
 	export function addGeometricRouteTube(scene: unknown, path: unknown[], radius: number, opacity?: number): () => void;
 }
 
-declare module '@wayline/core/inclinedAxes.js' {
+declare module '@/wayline/core/inclinedAxes.js' {
 	export function createInclinedAxes(viewer: unknown): {
 		pick(pixel: { x: number; y: number }): { axis: 'east' | 'north' | 'up'; kind: 'rotate' | 'translate'; direction: { x: number; y: number } } | undefined;
 		hover(handle?: { axis: 'east' | 'north' | 'up'; kind: 'rotate' | 'translate' }): void;
@@ -101,7 +97,7 @@ declare module '@wayline/core/inclinedAxes.js' {
 	};
 }
 
-declare module '@wayline/core/djiGeometricExport.js' {
+declare module '@/wayline/core/djiGeometricExport.js' {
 	export function exportGeometricKmz(route: {
 		waypointAircraftModel?: string;
 		waypointPayload?: string;
@@ -110,6 +106,6 @@ declare module '@wayline/core/djiGeometricExport.js' {
 	}): Promise<Blob>;
 }
 
-declare module '@wayline/core/djiSlopeExport.js' {
+declare module '@/wayline/core/djiSlopeExport.js' {
 	export function exportSlopeKmz(route: unknown): Promise<Blob>;
 }

@@ -20,7 +20,7 @@ import {
 	sampleTerrainHeightsAtPositions,
 } from '../utils/planarTerrain';
 import { parsePlanarKmz, PlanarKmzCoordinate, PlanarKmzImportResult, PlanarKmzImportedRoute } from '../utils/planarKmzImport';
-import { parseGeometricKmz } from '@wayline/core/djiGeometricImport.js';
+import { parseGeometricKmz } from '@/wayline/core/djiGeometricImport.js';
 import JSZip from 'jszip';
 import { LocalPoint, PlanarRouteSegment } from '../utils/wayLineCalc';
 import type { FiveDirectionRouteKey } from '../utils/obliqueRoute';

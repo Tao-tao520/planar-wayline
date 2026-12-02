@@ -1045,7 +1045,7 @@ export class Instance extends BaseInstance {
 	};
 
 	/**
-	 * 用 wayline-sdk 生成几何体航线。拖动和拉高度期间不调用。
+	 * 生成几何体航线。拖动和拉高度期间不调用。
 	 */
 	recalculateSolidRoute = (): void => {
 		this.syncPrismVertices();

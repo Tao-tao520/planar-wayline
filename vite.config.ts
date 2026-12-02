@@ -54,10 +54,6 @@ export default ({ command, mode }: ConfigEnv): UserConfig => {
 					find: /\@\//,
 					replacement: `${pathResolve('src')}/`,
 				},
-				{
-					find: /^@wayline\//,
-					replacement: `${pathResolve('wayline-sdk')}/`,
-				},
 			],
 			dedupe: ['cesium'],
 		},

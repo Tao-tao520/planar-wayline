@@ -1,11 +1,10 @@
 /**
- * 斜面航线计算只调用 wayline-sdk。广角焦距、传感器和分辨率用机型表，红外与拍照间隔用 sdk。
+ * 斜面航线。广角焦距、传感器和分辨率用机型表。
  */
 import * as Cesium from 'cesium';
-import { getDroneProfile, slopeLenses, supportsSpatialSurvey } from '@wayline/aircraft.config.js';
-import { configureCesium } from '@wayline/cesiumRuntime.js';
-import { planInclinedRoute, slopeCaptureSpacing, inclinedGsdFactor } from '@wayline/useSlope.js';
-import { createRoute } from '@wayline/useRoute.js';
+import { getDroneProfile, slopeLenses, supportsSpatialSurvey } from '@/wayline/aircraft.config.js';
+import { configureCesium } from '@/wayline/cesiumRuntime.js';
+import { planInclinedRoute, slopeCaptureSpacing, inclinedGsdFactor } from '@/wayline/useSlope.js';
 import { getSelectedAircraft } from '../config/selectedAircraft';
 import { SlopeFinish, SlopeVertex, slopeConfig } from '../config/slopeConfig';
 
@@ -25,7 +24,7 @@ const SDK_MODEL: Record<string, string> = {
 };
 
 let cesiumReady = false;
-let lastSlopeRoute: { slopeMission: unknown } | null = null;
+let lastSlopeRoute: { waypointAircraftModel: string; slopeMission: unknown } | null = null;
 
 export function useWaylineCesium(namespace: unknown): void {
 	if (cesiumReady) {
@@ -147,12 +146,7 @@ export function planCurrentSlope(vertices: unknown[], home: unknown, takeoff: Sl
 	if (slopeConfig.routeSign !== sign) {
 		slopeConfig.routeSign = sign;
 	}
-	const route = createRoute('SLOPE', {
-		name: '斜面航线',
-		model,
-		takeoffPoint: takeoff,
-	});
-	lastSlopeRoute = { ...route, slopeMission: geometry.mission };
+	lastSlopeRoute = { waypointAircraftModel: model, slopeMission: geometry.mission };
 	return geometry;
 }
 
@@ -160,7 +154,7 @@ export async function exportCurrentSlopeKmz(): Promise<Blob> {
 	if (!lastSlopeRoute?.slopeMission) {
 		throw new Error('请设置参考起飞点并完成斜面绘制，再导出 KMZ。');
 	}
-	const { exportSlopeKmz } = await import('@wayline/core/djiSlopeExport.js');
+	const { exportSlopeKmz } = await import('@/wayline/core/djiSlopeExport.js');
 	return exportSlopeKmz(lastSlopeRoute);
 }
 

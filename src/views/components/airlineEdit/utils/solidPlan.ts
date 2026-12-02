@@ -1,8 +1,8 @@
 /**
- * 几何体航线只调用 wayline-sdk。圆柱按圆周取样后走同一套棱柱侧扫。
+ * 几何体航线。圆柱按圆周取样后走同一套棱柱侧扫。
  */
 import * as Cesium from 'cesium';
-import { planGeometricRoute } from '@wayline/useGeometric.js';
+import { planGeometricRoute } from '@/wayline/useGeometric.js';
 import globeConfig from '../config/planarConfig';
 import { getSelectedAircraft } from '../config/selectedAircraft';
 import { solidConfig } from '../config/solidConfig';
@@ -89,7 +89,7 @@ export async function exportCurrentSolidKmz(): Promise<Blob> {
 		climb: 'vertical',
 	});
 	const finish = solidConfig.finishAction === 0 ? 'noAction' : solidConfig.finishAction === 2 ? 'autoLand' : solidConfig.finishAction === 3 ? 'gotoFirstWaypoint' : 'goHome';
-	const { exportGeometricKmz } = await import('@wayline/core/djiGeometricExport.js');
+	const { exportGeometricKmz } = await import('@/wayline/core/djiGeometricExport.js');
 	return exportGeometricKmz({
 		waypointAircraftModel: aircraft.name,
 		geometricMission: {

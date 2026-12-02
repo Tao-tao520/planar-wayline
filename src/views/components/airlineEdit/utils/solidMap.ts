@@ -723,10 +723,19 @@ export class SolidMapController {
 		return `${geodesic.surfaceDistance.toFixed(2)}米`;
 	}
 
-	/** 底面多边形画在 drawDataSource 里，之前从 viewer.entities 删，所以拖边后还留在原地。 */
+	/** 底面多边形画在 drawDataSource 里。航线也在这个数据源，进出编辑时不能把它一起删掉。 */
 	private releasePlanarFootprint(): void {
 		this.viewer.dataSources.getByName('drawDataSource').forEach((source) => {
-			const stale = source.entities.values.filter((entity) => entity.polygon || entity.polyline || entity.point || entity.label);
+			const stale = source.entities.values.filter((entity) => {
+				if (entity.name === '拍摄航段' || entity.name === '转场航段') {
+					return false;
+				}
+				const id = typeof entity.id === 'string' ? entity.id : '';
+				if (id.startsWith('planar_route_') || id.startsWith('air_')) {
+					return false;
+				}
+				return Boolean(entity.polygon || entity.polyline || entity.point || entity.label);
+			});
 			stale.forEach((entity) => source.entities.remove(entity));
 		});
 	}
