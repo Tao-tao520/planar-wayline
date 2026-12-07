@@ -13,15 +13,19 @@ import SaveAirlineDialog from './components/SaveAirlineDialog.vue';
 import PlanarRouteConfigPanel from './components/PlanarRouteConfigPanel.vue';
 import SlopeRouteConfigPanel from './components/SlopeRouteConfigPanel.vue';
 import SolidRouteConfigPanel from './components/SolidRouteConfigPanel.vue';
+import StripRouteConfigPanel from './components/StripRouteConfigPanel.vue';
 import { fieldOfViewFromLens } from './config/cameraConfig';
 import { getSelectedAircraft, hasStoredAircraft } from './config/selectedAircraft';
 import { selectedWaylineKind, selectWaylineKind } from './config/selectedWaylineKind';
 import { WAYLINE_KINDS } from './config/devices';
 import { solidConfig, SolidMode } from './config/solidConfig';
 import { slopeConfig } from './config/slopeConfig';
+import { stripConfig } from './config/stripConfig';
 import { SolidMapController } from './utils/solidMap';
 import { SlopeMapController } from './utils/slopeMap';
+import { StripMapController } from './utils/stripMap';
 import { exportCurrentSlopeKmz, ensureSlopeDistance } from './utils/slopePlan';
+import { exportCurrentStripKmz } from './utils/stripPlan';
 import { exportCurrentSolidKmz, planCurrentSolid } from './utils/solidPlan';
 import globeConfig, { applyFlightSpeedLimit, PLANAR_EDIT_DEFAULTS } from './config/planarConfig';
 import { drawPolygon, movePolygon, PolygonDrawingResult } from './utils/drawPolygon';
@@ -91,7 +95,7 @@ const propDefine = {
 // 三、组件信息定义
 export default defineComponent({
 	name: '',
-	components: { AircraftSelect, CesiumMap, SaveAirlineDialog, PlanarRouteConfigPanel, SlopeRouteConfigPanel, SolidRouteConfigPanel },
+	components: { AircraftSelect, CesiumMap, SaveAirlineDialog, PlanarRouteConfigPanel, SlopeRouteConfigPanel, SolidRouteConfigPanel, StripRouteConfigPanel },
 	emits: [''],
 	props: propDefine,
 	setup(props, ctx) {
@@ -114,10 +118,13 @@ export class Instance extends BaseInstance {
 	});
 	isSolidWayline = computed(() => selectedWaylineKind.value === 'solid');
 	isSlopeWayline = computed(() => selectedWaylineKind.value === 'facade');
+	isStripWayline = computed(() => selectedWaylineKind.value === 'strip');
+	stripTip = computed(() => stripConfig.tip);
 	slopeAircraftName = computed(() => getSelectedAircraft().name);
 	slopeTip = computed(() => slopeConfig.tip);
 	slopeShiftTip = computed(() => slopeConfig.shiftTip);
 	private slopeMap: SlopeMapController | null = null;
+	private stripMap: StripMapController | null = null;
 	solidTip = computed(() => {
 		if (!this.isSolidWayline.value || solidConfig.stage !== 'height') {
 			return '';
@@ -262,12 +269,18 @@ export class Instance extends BaseInstance {
 			if (!window.mainViewer) {
 				return;
 			}
+			if (previous === 'facade' && kind !== 'facade') {
+				this.leaveSlopeMode(kind);
+			}
+			if (previous === 'strip' && kind !== 'strip') {
+				this.leaveStripMode(kind);
+			}
 			if (kind === 'facade') {
 				this.enterSlopeMode();
 				return;
 			}
-			if (previous === 'facade') {
-				this.leaveSlopeMode(kind);
+			if (kind === 'strip') {
+				this.enterStripMode();
 			}
 		});
 		onUnmounted(() => {
@@ -280,6 +293,8 @@ export class Instance extends BaseInstance {
 			this.solidMap = null;
 			this.slopeMap?.destroy();
 			this.slopeMap = null;
+			this.stripMap?.destroy();
+			this.stripMap = null;
 			if (this.polygonRightClickEnableTimer) {
 				clearTimeout(this.polygonRightClickEnableTimer);
 				this.polygonRightClickEnableTimer = null;
@@ -306,6 +321,8 @@ export class Instance extends BaseInstance {
 
 		if (selectedWaylineKind.value === 'facade') {
 			this.enterSlopeMode();
+		} else if (selectedWaylineKind.value === 'strip') {
+			this.enterStripMode();
 		} else {
 			addStartPoint(viewer, this.drawWay);
 			if (selectedWaylineKind.value === 'solid') {
@@ -464,6 +481,11 @@ export class Instance extends BaseInstance {
 			this.ensureSlopeMap()?.beginBaseline();
 			return;
 		}
+		if (selectedWaylineKind.value === 'strip') {
+			this.flyPot = position;
+			this.ensureStripMap()?.replan();
+			return;
+		}
 		if (selectedWaylineKind.value === 'solid') {
 			this.flyPot = position;
 			this.stopPolygonDrawing?.();
@@ -540,6 +562,9 @@ export class Instance extends BaseInstance {
 		if (selectedWaylineKind.value === 'facade') {
 			this.slopeMap?.beginBaseline();
 		}
+		if (selectedWaylineKind.value === 'strip') {
+			this.stripMap?.beginCenterline();
+		}
 		window.mainViewer?.entities.removeById('air_start_point');
 		this.hideDeleteButton();
 		subscriber?.destroy();
@@ -575,6 +600,10 @@ export class Instance extends BaseInstance {
 	updateFlyPoint = () => {
 		if (selectedWaylineKind.value === 'facade') {
 			this.updateSlopeTakeoff();
+			return;
+		}
+		if (selectedWaylineKind.value === 'strip') {
+			this.updateStripTakeoff();
 			return;
 		}
 		if (selectedWaylineKind.value === 'solid') {
@@ -854,6 +883,9 @@ export class Instance extends BaseInstance {
 		slopeConfig.vertices = [];
 		slopeConfig.planError = '';
 		this.hasRoute.value = false;
+		if (nextKind === 'strip' || nextKind === 'facade') {
+			return;
+		}
 		if (nextKind === 'solid') {
 			if (!window.mainViewer) {
 				return;
@@ -872,6 +904,81 @@ export class Instance extends BaseInstance {
 			return;
 		}
 		addStartPoint(window.mainViewer, this.drawWay);
+	}
+
+	private ensureStripMap(): StripMapController | null {
+		if (!window.mainViewer) {
+			return null;
+		}
+		if (!this.stripMap) {
+			this.stripMap = new StripMapController(
+				window.mainViewer,
+				(position) => this.showDeleteButtonAtCanvasPosition(position),
+				(ready) => {
+					this.hasRoute.value = ready;
+				},
+				(position) => {
+					this.flyPot = position;
+				},
+			);
+		}
+		return this.stripMap;
+	}
+
+	private enterStripMode(): void {
+		// 面状起飞点监听挂在 viewer 自己的 handler 上，不摘掉会和中心线抢同一次点击。
+		this.cancelTakeoffPointSelection();
+		if (this.stripMap || !window.mainViewer) {
+			this.ensureStripMap();
+			return;
+		}
+		this.stopPolygonDrawing?.();
+		this.stopPolygonDrawing = null;
+		this.routeRenderer.clearRoutePreview();
+		this.drawDataSource?.entities.removeAll();
+		this.entityObjPolygonObj = null;
+		subscriber?.destroy();
+		subscriber = null;
+		this.cancelTakeoffPointSelection();
+		this.ensureStripMap();
+	}
+
+	private leaveStripMode(nextKind: string): void {
+		this.stripMap?.destroy();
+		this.stripMap = null;
+		stripConfig.tip = '';
+		stripConfig.stage = 'draw';
+		stripConfig.vertices = [];
+		stripConfig.planError = '';
+		this.hasRoute.value = false;
+		if (nextKind === 'facade' || nextKind === 'solid') {
+			return;
+		}
+		if (this.flyPot) {
+			this.drawWay(this.flyPot);
+			return;
+		}
+		addStartPoint(window.mainViewer, this.drawWay);
+	}
+
+	private updateStripTakeoff(): void {
+		this.flyPointStatus.value = !this.flyPointStatus.value;
+		if (!window.mainViewer) {
+			return;
+		}
+		if (this.flyPointStatus.value) {
+			this.stripMap?.suspend();
+			addStartPoint(window.mainViewer, (position?: Cesium.Cartesian3) => {
+				this.flyPointStatus.value = false;
+				if (position) {
+					this.flyPot = position;
+				}
+				this.stripMap?.resume();
+			});
+			return;
+		}
+		this.cancelTakeoffPointSelection();
+		this.stripMap?.resume();
 	}
 
 	private updateSlopeTakeoff(): void {
@@ -998,6 +1105,9 @@ export class Instance extends BaseInstance {
 	private buildCurrentWaylineKmz = async (): Promise<Blob> => {
 		if (selectedWaylineKind.value === 'facade') {
 			return exportCurrentSlopeKmz();
+		}
+		if (selectedWaylineKind.value === 'strip') {
+			return exportCurrentStripKmz();
 		}
 		if (selectedWaylineKind.value === 'solid') {
 			return exportCurrentSolidKmz();
@@ -1128,6 +1238,10 @@ export class Instance extends BaseInstance {
 	recalculateRoute = async (): Promise<void> => {
 		if (selectedWaylineKind.value === 'facade') {
 			this.enterSlopeMode();
+			return;
+		}
+		if (selectedWaylineKind.value === 'strip') {
+			this.ensureStripMap()?.replan();
 			return;
 		}
 		if (selectedWaylineKind.value === 'solid') {

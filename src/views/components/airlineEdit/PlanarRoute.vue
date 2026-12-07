@@ -32,8 +32,9 @@
 		</div>
 
 		<div class="planar-content">
+		<StripRouteConfigPanel v-if="isStripWayline" :fly-point-status="flyPointStatus" @update-fly-point="updateFlyPoint" />
 		<PlanarRouteConfigPanel
-		v-if="!isSolidWayline && !isSlopeWayline"
+		v-else-if="!isSolidWayline && !isSlopeWayline"
 		:fly-point-status="flyPointStatus"
 		:is-oblique-mode="isObliqueMode"
 		:photo-trigger-options="photoTriggerOptions"
@@ -77,6 +78,9 @@
 							<div class="route-switcher__value">{{ activeRouteSummary.photoCount }}</div>
 						</div>
 					</div>
+				</div>
+				<div v-if="isStripWayline && stripTip" class="slope-tip">
+					<div>{{ stripTip }}</div>
 				</div>
 				<div v-if="isSlopeWayline && slopeTip" class="slope-tip">
 					<div>{{ slopeTip }}</div>
