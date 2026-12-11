@@ -266,22 +266,11 @@ export class Instance extends BaseInstance {
 			},
 		);
 		watch(selectedWaylineKind, (kind, previous) => {
-			if (!window.mainViewer) {
+			if (!window.mainViewer || kind === previous) {
 				return;
 			}
-			if (previous === 'facade' && kind !== 'facade') {
-				this.leaveSlopeMode(kind);
-			}
-			if (previous === 'strip' && kind !== 'strip') {
-				this.leaveStripMode(kind);
-			}
-			if (kind === 'facade') {
-				this.enterSlopeMode();
-				return;
-			}
-			if (kind === 'strip') {
-				this.enterStripMode();
-			}
+			this.releaseWaylineKind(previous);
+			this.enterWaylineKind(kind);
 		});
 		onUnmounted(() => {
 			this.routeCalculationVersion++;
@@ -874,7 +863,42 @@ export class Instance extends BaseInstance {
 		this.ensureSlopeMap();
 	}
 
-	private leaveSlopeMode(nextKind: string): void {
+	/** 关掉上一种航线的绘制、监听和测区，避免换类型后还在响应点击。 */
+	private releaseWaylineKind(kind: string): void {
+		this.hideDeleteButton();
+		this.cancelTakeoffPointSelection();
+		if (kind === 'facade') {
+			this.releaseSlope();
+			return;
+		}
+		if (kind === 'strip') {
+			this.releaseStrip();
+			return;
+		}
+		if (kind === 'solid') {
+			this.releaseSolid();
+			return;
+		}
+		this.releasePlanar();
+	}
+
+	private enterWaylineKind(kind: string): void {
+		if (kind === 'facade') {
+			this.enterSlopeMode();
+			return;
+		}
+		if (kind === 'strip') {
+			this.enterStripMode();
+			return;
+		}
+		if (kind === 'solid') {
+			this.enterSolidMode();
+			return;
+		}
+		this.enterPlanarMode();
+	}
+
+	private releaseSlope(): void {
 		this.slopeMap?.destroy();
 		this.slopeMap = null;
 		slopeConfig.tip = '';
@@ -882,28 +906,109 @@ export class Instance extends BaseInstance {
 		slopeConfig.stage = 'baseline';
 		slopeConfig.vertices = [];
 		slopeConfig.planError = '';
+		slopeConfig.pickingStart = false;
+		slopeConfig.east = 0;
+		slopeConfig.north = 0;
+		slopeConfig.up = 0;
+		slopeConfig.x = 0;
+		slopeConfig.y = 0;
+		slopeConfig.z = 0;
+		slopeConfig.routeSign = null;
+		slopeConfig.area = 0;
+		slopeConfig.lineLength = 0;
+		slopeConfig.photoCount = 0;
+		slopeConfig.flyTime = '0 m 0 s';
 		this.hasRoute.value = false;
-		if (nextKind === 'strip' || nextKind === 'facade') {
+	}
+
+	private releaseStrip(): void {
+		this.stripMap?.destroy();
+		this.stripMap = null;
+		stripConfig.tip = '';
+		stripConfig.stage = 'draw';
+		stripConfig.vertices = [];
+		stripConfig.planError = '';
+		stripConfig.activeRoute = 0;
+		stripConfig.centerLength = 0;
+		stripConfig.area = 0;
+		stripConfig.lineLength = 0;
+		stripConfig.photoCount = 0;
+		stripConfig.flyTime = '0 m 0 s';
+		this.hasRoute.value = false;
+	}
+
+	private releaseSolid(): void {
+		this.stopPolygonDrawing?.();
+		this.stopPolygonDrawing = null;
+		subscriber?.destroy();
+		subscriber = null;
+		this.routeRenderer.clearRoutePreview();
+		this.clearDrawnPolygon();
+		this.drawDataSource?.entities.removeAll();
+		this.solidMap?.destroy();
+		this.solidMap = null;
+		solidConfig.stage = 'idle';
+		solidConfig.coordinates = [];
+		solidConfig.radius = 0;
+		solidConfig.lineLength = 0;
+		solidConfig.photoCount = 0;
+		solidConfig.flyTime = '0';
+		this.hasRoute.value = false;
+	}
+
+	private releasePlanar(): void {
+		this.routeCalculationVersion++;
+		this.kmzImporter.cancelImportedTerrainCorrection();
+		this.isPolygonRightClickEnabled = false;
+		if (this.polygonRightClickEnableTimer) {
+			clearTimeout(this.polygonRightClickEnableTimer);
+			this.polygonRightClickEnableTimer = null;
+		}
+		this.stopPolygonDrawing?.();
+		this.stopPolygonDrawing = null;
+		this.lineAngleHandler.teardownSliderInteraction();
+		this.lineAngleHandler.hideIndicator();
+		subscriber?.destroy();
+		subscriber = null;
+		this.entityObjPolygonObj = null;
+		this.drawDataSource?.entities.removeAll();
+		this.routeRenderer.clearRoutePreview();
+		this.plannedRoutes = [];
+		this.routeSummaries.value = [];
+		this.activeRouteIndex.value = 0;
+		this.isCalculating.value = false;
+		this.photoDistance = 0;
+		this.lineAngleIndicatorHeight = 0;
+		this.hasRoute.value = false;
+		globeConfig.area = 0;
+		globeConfig.lineLength = 0;
+		globeConfig.takeoffClimbLength = 0;
+		globeConfig.photoCount = 0;
+		globeConfig.linesArrs = [];
+		globeConfig.routeLinesArrs = [];
+		globeConfig.polygonPositions = [];
+	}
+
+	private enterSolidMode(): void {
+		this.enterDrawnKind();
+	}
+
+	private enterPlanarMode(): void {
+		this.enterDrawnKind();
+	}
+
+	/** 起飞点还在就接着画当前类型；没有起飞点才重新点选。 */
+	private enterDrawnKind(): void {
+		if (!window.mainViewer) {
 			return;
 		}
-		if (nextKind === 'solid') {
-			if (!window.mainViewer) {
-				return;
-			}
-			if (!globeConfig.isSetTakeoffPoint) {
-				addStartPoint(window.mainViewer, this.drawWay);
-				return;
-			}
-			if (this.flyPot) {
-				this.drawWay(this.flyPot);
-			}
+		const position = this.flyPot ?? globeConfig.flyPosition;
+		if (!globeConfig.isSetTakeoffPoint || !position) {
+			addStartPoint(window.mainViewer, this.drawWay);
 			return;
 		}
-		if (this.flyPot) {
-			this.drawWay(this.flyPot);
-			return;
-		}
-		addStartPoint(window.mainViewer, this.drawWay);
+		this.flyPot = position;
+		this.drawWay(position);
 	}
 
 	private ensureStripMap(): StripMapController | null {
@@ -941,24 +1046,6 @@ export class Instance extends BaseInstance {
 		subscriber = null;
 		this.cancelTakeoffPointSelection();
 		this.ensureStripMap();
-	}
-
-	private leaveStripMode(nextKind: string): void {
-		this.stripMap?.destroy();
-		this.stripMap = null;
-		stripConfig.tip = '';
-		stripConfig.stage = 'draw';
-		stripConfig.vertices = [];
-		stripConfig.planError = '';
-		this.hasRoute.value = false;
-		if (nextKind === 'facade' || nextKind === 'solid') {
-			return;
-		}
-		if (this.flyPot) {
-			this.drawWay(this.flyPot);
-			return;
-		}
-		addStartPoint(window.mainViewer, this.drawWay);
 	}
 
 	private updateStripTakeoff(): void {
